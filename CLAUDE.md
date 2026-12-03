@@ -24,6 +24,15 @@ consequences worth keeping:
 anything else** — `node_modules` can sit well behind `package-lock.json`, and
 CI's `npm ci` never does. `npm ci` locally reproduces it exactly.
 
+**`tar` 8 is not a drop-in for `node-gyp`.** tar 8 removed the streaming
+`tar.extract({...})` that node-gyp pipes the Node headers into, so `npm ci`
+fails building `better-sqlite3` with "extract needs input or file". The
+`overrides` keep `tar ^8` globally but pin `node-gyp`'s own copy to `^7.5.22`
+until a node-gyp release accepts tar 8; drop that nested override then. A local
+`npm install` does not catch this, because this npm skips install scripts
+unless they are approved. CI runs them. Test with `npx node-gyp install
+--devdir=<scratch>`.
+
 **The e2e suite runs in parallel, except the web project.** The electron
 project spreads files across workers (`workers` in `playwright.config.ts`:
 every core locally, 2 on CI, `E2E_WORKERS` to override); each launch gets

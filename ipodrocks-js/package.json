@@ -72,7 +72,10 @@
       "vite": "$vite"
     },
     "tar": "^8.0.0",
-    "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
+    "minimatch@>=7.0.0 <11.0.1": "^11.0.1",
+    "node-gyp": {
+      "tar": "^7.5.22"
+    }
   },
   "devDependencies": {
     "@electron/rebuild": "^4.0.0",
