@@ -70,7 +70,9 @@
     },
     "vitepress": {
       "vite": "$vite"
-    }
+    },
+    "tar": "^8.0.0",
+    "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.0.0",
