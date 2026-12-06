@@ -260,25 +260,136 @@ describe("invites", () => {
 });
 
 describe("the pinned peer must prove itself", () => {
-  async function fakePeer(signWith: crypto.KeyObject | null, seen?: (h: http.IncomingHttpHeaders) => void) {
+  interface FakeOpts {
+    seen?: (h: http.IncomingHttpHeaders) => void;
+    /** The status actually sent, when it differs from the one signed. */
+    sendStatus?: number;
+    /** The body actually sent, when it differs from the one digested. */
+    sendBody?: string;
+    /** Answer like something in front of the sharer: no signature at all. */
+    unsigned?: { status: number; headers?: Record<string, string> };
+  }
+
+  async function fakePeer(signWith: crypto.KeyObject | null, opts: FakeOpts = {}) {
     process.env.IPODROCKS_FEDERATION_ALLOW_LOOPBACK = "1";
     const app = express();
     app.get("/api/federation/info", (req, res) => {
-      seen?.(req.headers);
+      opts.seen?.(req.headers);
+      if (opts.unsigned) {
+        for (const [k, v] of Object.entries(opts.unsigned.headers ?? {})) res.setHeader(k, v);
+        res.status(opts.unsigned.status).type("text/html").send("<html>error</html>");
+        return;
+      }
       const nonce = String(req.headers[signing.HDR_NONCE] ?? "");
       const shareId = String(req.headers[signing.HDR_SHARE] ?? "");
+      const body = JSON.stringify({ trackCount: 0 });
+      const digest = signing.bodyDigest(body);
       if (signWith) {
+        res.setHeader(signing.HDR_BODY_DIGEST, digest);
         res.setHeader(
           signing.HDR_RESPONSE_SIGNATURE,
           crypto
-            .sign(null, Buffer.from(["ipodrocks-federation-response-v1", shareId, nonce].join("\n")), signWith)
+            .sign(
+              null,
+              Buffer.from(["ipodrocks-federation-response-v2", shareId, nonce, "200", digest].join("\n")),
+              signWith
+            )
             .toString("base64url")
         );
       }
-      res.json({ trackCount: 0 });
+      res.status(opts.sendStatus ?? 200).type("application/json").send(opts.sendBody ?? body);
     });
     return listen(app);
   }
+
+  function clientFor(port: number, sharerPublicKey: string) {
+    return new client.PeerClient({
+      origin: `http://127.0.0.1:${port}`,
+      shareId: "S".repeat(16),
+      sharerPublicKey,
+      lan: true,
+    });
+  }
+
+  it("refuses a genuine signature moved onto another status or another body", async () => {
+    const pinned = sharerKeyPair();
+    // What a relay in front of the real sharer can do: keep the header it was
+    // handed and change what travels beside it. A forged 410 used to purge
+    // every offline copy and leave the library revoked for good.
+    const forged = await fakePeer(pinned.privateKey, { sendStatus: 410 });
+    await expect(clientFor(forged.port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+      kind: "unverified",
+    });
+    const swapped = await fakePeer(pinned.privateKey, { sendBody: JSON.stringify({ allowDownload: false }) });
+    await expect(clientFor(swapped.port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+      kind: "unverified",
+    });
+  });
+
+  it("reads an unsigned 5xx or 429 as 'not now', not as an impostor", async () => {
+    const pinned = sharerKeyPair();
+    // A tunnel's own error page, and the sharer's flood limiter, never reach
+    // the code that signs. Nothing from them is used either way; the point is
+    // the library goes offline instead of to "needs attention".
+    for (const status of [502, 524, 530]) {
+      const { port } = await fakePeer(null, { unsigned: { status } });
+      await expect(clientFor(port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+        kind: "unreachable",
+      });
+    }
+    const limited = await fakePeer(null, { unsigned: { status: 429, headers: { "retry-after": "7" } } });
+    await expect(clientFor(limited.port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+      kind: "busy",
+      retryAfterMs: 7000,
+    });
+    // A Retry-After is bounded: a peer does not get to park the client.
+    const parked = await fakePeer(null, { unsigned: { status: 429, headers: { "retry-after": "99999" } } });
+    await expect(clientFor(parked.port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+      kind: "busy",
+      retryAfterMs: 60_000,
+    });
+  });
+
+  it("names a clock that is out instead of calling the pairing lost", async () => {
+    const pinned = sharerKeyPair();
+    // The sharer's anonymous 404 is all a skewed clock gets. Its Date header
+    // is unauthenticated, so it only words the message.
+    const skewed = await fakePeer(null, {
+      unsigned: { status: 404, headers: { date: new Date(Date.now() - 20 * 60_000).toUTCString() } },
+    });
+    await expect(clientFor(skewed.port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+      kind: "unreachable",
+      message: expect.stringMatching(/clock.*about 20 minute/),
+    });
+    // Control: a 404 from a host whose clock agrees is still "rejected".
+    const plain = await fakePeer(null, { unsigned: { status: 404 } });
+    await expect(clientFor(plain.port, pinned.publicKey).getJson("/api/federation/info")).rejects.toMatchObject({
+      kind: "rejected",
+    });
+  });
+
+  it("signs with the pairing's own key, not the server's", async () => {
+    const pinned = sharerKeyPair();
+    const pairingKey = signing.generatePairingKey();
+    const received: http.IncomingHttpHeaders[] = [];
+    const { port } = await fakePeer(pinned.privateKey, { seen: (h) => received.push(h) });
+    const c = new client.PeerClient({
+      origin: `http://127.0.0.1:${port}`,
+      shareId: "S".repeat(16),
+      sharerPublicKey: pinned.publicKey,
+      lan: true,
+      pairingKey,
+    });
+    await c.getJson("/api/federation/info");
+    const h = received[0];
+    const verdict = (publicKey: string) =>
+      signing.verifyRequest(
+        { method: "GET", pathWithQuery: "/api/federation/info", header: (n) => h[n] as string | undefined },
+        () => signing.parsePeerPublicKey(publicKey)
+      );
+    expect(verdict(signing.getServerKeyPair().publicKey)).toMatchObject({ ok: false });
+    expect(verdict(pairingKey.publicKey)).toMatchObject({ ok: true });
+  });
 
   it("refuses an answer with no countersignature, or one from another key", async () => {
     const pinned = sharerKeyPair();
@@ -307,7 +418,7 @@ describe("the pinned peer must prove itself", () => {
   it("sends Cloudflare Access credentials to the pinned origin and nowhere else", async () => {
     const pinned = sharerKeyPair();
     const received: http.IncomingHttpHeaders[] = [];
-    const { port } = await fakePeer(pinned.privateKey, (h) => received.push(h));
+    const { port } = await fakePeer(pinned.privateKey, { seen: (h) => received.push(h) });
     const c = new client.PeerClient({
       origin: `http://127.0.0.1:${port}`,
       shareId: "S".repeat(16),

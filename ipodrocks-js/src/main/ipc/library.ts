@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { isInsideRemoteCache, remoteCacheBase } from "../remote-library/store";
+import { isInsideRemoteCache, overlapsRemoteCache, parseManagedCacheFolder } from "../remote-library/store";
 import { handle as bridgeHandle, type HandlerContext, type HandlerSender } from "../host/bridge";
 import { safe, getLibrary, getPlaylistCore, validateFolderPath } from "./common";
 import { denyIfNotOwner, OWNER_ONLY_SETTINGS_MESSAGE } from "../../server/auth/sessions";
@@ -157,21 +157,63 @@ export function reconcilePlaylistsAfterLibraryChange(context: string) {
 
 /** True while a library scan runs — the lossless delete waits for it to finish. */
 /**
- * A remote library's offline cache (`<userData>/remote-cache/<id>`) is a
- * server-derived folder, and on a Linux daemon the data directory sits outside
- * the folder allowlist — so without this a scan of every folder would report
- * it missing. Admitted only once realpath'd to strictly inside the cache base:
- * the most a client can name this way is a folder this server wrote itself.
+ * A remote library's offline cache is a server-derived folder, and on a Linux
+ * daemon the data directory sits outside the folder allowlist — so without
+ * this a scan of every folder would report it missing.
+ *
+ * Admitted only when it realpaths to exactly a managed folder
+ * (`<userData>/remote-cache/<id>/<type>`) that is already a library folder.
+ * "Anything inside the cache base" was too wide: `library:scan` takes its
+ * folder list from the client, and scanning a *subfolder* made the scanner
+ * create a second `library_folders` row over a friend's files.
  */
 function remoteCacheFolder(raw: string): { path: string } | null {
   if (typeof raw !== "string" || raw.includes("\0")) return null;
   try {
     const real = fs.realpathSync(path.resolve(raw));
-    if (real === remoteCacheBase() || !isInsideRemoteCache(real)) return null;
-    return fs.statSync(real).isDirectory() ? { path: real } : null;
+    if (!parseManagedCacheFolder(real) || !fs.statSync(real).isDirectory()) return null;
+    const known = getLibrary()
+      .getConnection()
+      .prepare("SELECT 1 FROM library_folders WHERE path = ?")
+      .get(real.normalize("NFC"));
+    return known ? { path: real } : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The managed cache is the remote libraries' alone: no library folder a user
+ * adds may sit in it, hold it, or be it. A second folder over the same files
+ * would re-point their `library_folder_id`, and they would outlive the purge
+ * that a revocation owes the sharer.
+ */
+export function remoteCacheOverlapError(folderPath: string): string | null {
+  let real = path.resolve(folderPath);
+  try {
+    real = fs.realpathSync(real);
+  } catch {
+    /* judged as given */
+  }
+  return overlapsRemoteCache(real)
+    ? "That folder holds iPodRocks' own copies of remote libraries and cannot be added as a library folder."
+    : null;
+}
+
+/** The remote library a library folder belongs to, when it is a managed one. */
+export function managedFolderOwner(folderId: number): { name: string } | null {
+  const db = getLibrary().getConnection();
+  const folder = db.prepare("SELECT path FROM library_folders WHERE id = ?").get(folderId) as
+    | { path: string }
+    | undefined;
+  if (!folder || !isInsideRemoteCache(folder.path)) return null;
+  const managed = parseManagedCacheFolder(folder.path);
+  const owner = managed
+    ? (db.prepare("SELECT name FROM remote_libraries WHERE id = ?").get(managed.remoteLibraryId) as
+        | { name: string }
+        | undefined)
+    : undefined;
+  return { name: owner?.name ?? "a remote library" };
 }
 
 export function isLibraryScanActive(): boolean {
@@ -193,7 +235,12 @@ export interface ScanFolderInput {
  */
 export async function runLibraryScan(
   folders: ScanFolderInput[],
-  opts: { sessionId?: string; onProgress?: (progress: unknown) => void } = {}
+  opts: {
+    sessionId?: string;
+    onProgress?: (progress: unknown) => void;
+    /** Skip the Essentia phase, which is over the whole library, not `folders`. */
+    skipKeyAnalysis?: boolean;
+  } = {}
 ) {
   const lib = getLibrary();
   if (activeScan) return { error: "A library scan is already running." };
@@ -258,7 +305,9 @@ export async function runLibraryScan(
     // Last phase: Essentia on the tracks the tags gave no key — when
     // Settings → Harmonic Analysis asks for it. Shown in the same progress
     // dialog and stopped by the same Cancel.
-    const analysis = await analyzeMissingKeysDuringScan(scan.controller.signal, (p) => {
+    const analysis = opts.skipKeyAnalysis
+      ? { skipped: "not requested" }
+      : await analyzeMissingKeysDuringScan(scan.controller.signal, (p) => {
       opts.onProgress?.({
         file: p.path ? p.path.split(/[\\/]/).pop() : "",
         processed: p.processed,
@@ -422,6 +471,8 @@ export function registerLibraryHandlers(): void {
     safe("library:addFolder", async (_event, folder: { name: string; path: string; contentType: "music" | "podcast" | "audiobook" }) => {
       const validated = validateFolderPath(folder.path);
       if ("error" in validated) return { error: validated.error };
+      const overlap = remoteCacheOverlapError(validated.path);
+      if (overlap) return { error: overlap };
       const result = getLibrary().addLibraryFolder(
         folder.name,
         validated.path,
@@ -439,12 +490,9 @@ export function registerLibraryHandlers(): void {
   bridgeHandle(
     "library:removeFolder",
     safe("library:removeFolder", async (_event, folderId: number) => {
-      // A remote library's offline cache is managed: removing it here would
-      // leave `remote_libraries.cache_folder_id` pointing at nothing.
-      const managed = getLibrary()
-        .getConnection()
-        .prepare("SELECT name FROM remote_libraries WHERE cache_folder_id = ?")
-        .get(folderId) as { name: string } | undefined;
+      // A remote library's offline cache is managed: its copies are removed
+      // from Remote libraries, which also deletes the files.
+      const managed = managedFolderOwner(folderId);
       if (managed) {
         throw new Error(
           `This folder holds offline copies from the remote library "${managed.name}". Remove them from Library → Remote libraries.`

@@ -1,14 +1,16 @@
 import * as os from "os";
 import { handle as bridgeHandle, type HandlerContext } from "../host/bridge";
-import { getLibraryDb, safe } from "./common";
-import { runLibraryScan } from "./library";
+import { getLibrary, getLibraryDb, safe } from "./common";
+import { reconcilePlaylistsAfterLibraryChange, runLibraryScan } from "./library";
+import { invalidateAssistantCache } from "../assistant/assistantChat";
 import { getServerStatus } from "../../server";
 import { denyIfNotOwner as denyIfNotOwnerBase } from "../../server/auth/sessions";
 import { remoteMediaUrl } from "../../server/remote-media-route";
-import { pairWithInvite, PeerError } from "../remote-library/peer-client";
+import { pairWithInvite, parseInvite, PeerError } from "../remote-library/peer-client";
 import {
   cleanCfCredentials,
   deleteRemoteLibraryRow,
+  findRemoteLibraryByShare,
   getRemoteLibraryRow,
   insertRemoteLibrary,
   listRemoteLibraries,
@@ -18,7 +20,15 @@ import {
   type RemoteLibrary,
 } from "../remote-library/store";
 import { refreshRemoteLibrary } from "../remote-library/catalog-sync";
-import { evictOffline, keepOffline, purgeRemoteCache, setCacheScanRunner } from "../remote-library/cache";
+import {
+  cancelKeepOffline,
+  evictOffline,
+  keepOffline,
+  offlineJobStatus,
+  purgeRemoteCache,
+  setCacheHooks,
+  type OfflineJobStatus,
+} from "../remote-library/cache";
 import { cleanLabel } from "../../server/federation/shares";
 
 /**
@@ -66,12 +76,19 @@ export interface AddRemoteLibraryInput {
 export async function addRemoteLibraryFor(
   ctx: { sessionId?: string },
   input: AddRemoteLibraryInput
-): Promise<{ library: RemoteLibrary } | { error: string }> {
+): Promise<{ library: RemoteLibrary; warning?: string } | { error: string }> {
   const denied = denyIfNotOwner(ctx.sessionId) ?? requireServer();
   if (denied) return denied;
   const cf = cleanCfCredentials(input.cfClientId, input.cfClientSecret);
   if (cf && "error" in cf) return cf;
   const lan = input.lan === true;
+  const db = getLibraryDb();
+  // Before the invite is spent: it is single-use, and a pairing we then could
+  // not store would be lost for good.
+  const invite = parseInvite(input.inviteLink, lan);
+  if ("error" in invite) return invite;
+  const already = findRemoteLibraryByShare(db, invite.origin, invite.shareId);
+  if (already) return { error: `This library has already been added as "${already.name}".` };
   let paired;
   try {
     paired = await pairWithInvite(input.inviteLink, {
@@ -82,13 +99,17 @@ export async function addRemoteLibraryFor(
   } catch (err) {
     return { error: err instanceof PeerError || err instanceof Error ? err.message : String(err) };
   }
-  const db = getLibraryDb();
+  // Stored the moment the sharer has bound our key. The first refresh below is
+  // the proof that the pinned key answers; when it fails — a clock out by five
+  // minutes, a tunnel blip — the library is kept, marked with the reason, and
+  // ⟳ retries it. Dropping it here used to cost the single-use invite.
   const name = cleanLabel(input.name, 80) || cleanLabel(paired.label, 80) || "Shared library";
   const id = insertRemoteLibrary(db, { name, target: paired.target, allowDownload: paired.allowDownload });
   if (typeof id !== "number") return id;
-  setPeerSecrets(id, cf);
-  await refreshRemoteLibrary(db, id);
-  return { library: listRemoteLibraries(db).find((l) => l.id === id)! };
+  setPeerSecrets(id, { cf, pairingKey: paired.target.pairingKey ?? null });
+  const refreshed = await refreshRemoteLibrary(db, id);
+  const library = listRemoteLibraries(db).find((l) => l.id === id)!;
+  return "error" in refreshed ? { library, warning: refreshed.error } : { library };
 }
 
 export async function removeRemoteLibraryFor(
@@ -105,10 +126,17 @@ export async function removeRemoteLibraryFor(
   return { ok: true };
 }
 
-export function listRemoteLibrariesFor(): { libraries: RemoteLibrary[] } | { error: string } {
+export type RemoteLibraryWithJob = RemoteLibrary & {
+  /** The "Keep offline" batch downloading right now, if any. */
+  offlineJob: OfflineJobStatus | null;
+};
+
+export function listRemoteLibrariesFor(): { libraries: RemoteLibraryWithJob[] } | { error: string } {
   const denied = requireServer();
   if (denied) return denied;
-  return { libraries: listRemoteLibraries(getLibraryDb()) };
+  return {
+    libraries: listRemoteLibraries(getLibraryDb()).map((l) => ({ ...l, offlineJob: offlineJobStatus(l.id) })),
+  };
 }
 
 export async function refreshRemoteLibraryFor(id: unknown) {
@@ -132,10 +160,26 @@ export async function evictOfflineFor(id: unknown, trackIds: unknown) {
   return evictOffline(getLibraryDb(), id, ids(trackIds));
 }
 
+/** Stops the keep-offline batch running (and any queued) for one library. */
+export function cancelKeepOfflineFor(id: unknown): { cancelled: boolean } | { error: string } {
+  if (!getRemoteLibraryRow(getLibraryDb(), id)) return { error: "Remote library not found." };
+  return { cancelled: cancelKeepOffline(id as number) };
+}
+
 export function registerRemoteLibraryHandlers(): void {
-  setCacheScanRunner((folderPath, name) =>
-    runLibraryScan([{ name, path: folderPath, contentType: "music" }])
-  );
+  setCacheHooks({
+    // Without the Essentia phase: that walks the *whole* library for tracks
+    // with no key, and holding the one scan slot for it after every album
+    // kept or dropped is not what the user asked for. The next scan catches up.
+    scan: (folders) => runLibraryScan(folders, { skipKeyAnalysis: true }),
+    afterTracksRemoved: (trackIds, shadowPaths) => {
+      getLibrary()
+        .propagateScanToShadows([], [], trackIds, undefined, shadowPaths)
+        .catch((err) => console.error("[ipc] Shadow propagation error:", err));
+      reconcilePlaylistsAfterLibraryChange("remote library removal");
+      invalidateAssistantCache();
+    },
+  });
 
   bridgeHandle("remote:list", safe("remote:list", async () => listRemoteLibrariesFor()));
 
@@ -176,6 +220,11 @@ export function registerRemoteLibraryHandlers(): void {
   bridgeHandle(
     "remote:evict",
     safe("remote:evict", async (_event, id: unknown, trackIds: unknown) => evictOfflineFor(id, trackIds))
+  );
+
+  bridgeHandle(
+    "remote:cancelKeep",
+    safe("remote:cancelKeep", async (_event, id: unknown) => cancelKeepOfflineFor(id))
   );
 
   bridgeHandle(

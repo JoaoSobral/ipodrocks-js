@@ -132,13 +132,16 @@ CREATE TABLE IF NOT EXISTS federation_share_refs (
   UNIQUE (share_id, track_id)
 );
 
--- The recipient's side: credentials for reaching a peer that sits behind
--- Cloudflare Access. Here, not beside remote_libraries, because this file is
--- the 0600 one; never returned to a renderer.
+-- The recipient's side: the key pair this server signs with for one pairing,
+-- and credentials for reaching a peer that sits behind Cloudflare Access.
+-- Here, not beside remote_libraries, because this file is the 0600 one; never
+-- returned to a renderer.
 CREATE TABLE IF NOT EXISTS federation_peer_secrets (
   remote_library_id INTEGER PRIMARY KEY,
   cf_client_id TEXT,
-  cf_client_secret TEXT
+  cf_client_secret TEXT,
+  pairing_public_key TEXT,
+  pairing_private_key TEXT
 );
 
 CREATE TABLE IF NOT EXISTS federation_share_usage (
@@ -151,6 +154,16 @@ CREATE TABLE IF NOT EXISTS federation_share_usage (
 
 let db: Database.Database | null = null;
 
+/** `federation_peer_secrets` gained the per-pairing key pair after it first shipped. */
+function migratePeerPairingKeys(conn: Database.Database): void {
+  const cols = conn.prepare("PRAGMA table_info(federation_peer_secrets)").all() as { name: string }[];
+  for (const col of ["pairing_public_key", "pairing_private_key"]) {
+    if (!cols.some((c) => c.name === col)) {
+      conn.exec(`ALTER TABLE federation_peer_secrets ADD COLUMN ${col} TEXT`);
+    }
+  }
+}
+
 export function getServerDb(): Database.Database {
   if (db) return db;
   const dir = getUserDataPath();
@@ -160,6 +173,7 @@ export function getServerDb(): Database.Database {
   conn.pragma("journal_mode = WAL");
   conn.pragma("foreign_keys = ON");
   conn.exec(SCHEMA_SQL);
+  migratePeerPairingKeys(conn);
   // This file *is* the authentication store: the session signing secret, every
   // live session id and every local password hash. `node-host.ts` already
   // 0600s `secret.key` beside it; nothing did the same here, so under the

@@ -332,10 +332,18 @@ export async function startServer(
   // never talks to a peer and no peer credential reaches it. Same token as
   // `/api/media`, minted for `remote:<id>` — see `remote-media-route.ts`.
   app.get("/api/remote-media/:token", apiLimiter, requireAuth(config), (req, res) => {
-    void handleRemoteMediaRequest(req, res);
+    handleRemoteMediaRequest(req, res).catch((err) => {
+      console.warn("[remote-media] request failed:", err);
+      if (!res.headersSent) res.status(502).type("text/plain").send("The sharing server could not be reached.");
+      else res.destroy();
+    });
   });
   app.head("/api/remote-media/:token", apiLimiter, requireAuth(config), (req, res) => {
-    void handleRemoteMediaRequest(req, res);
+    handleRemoteMediaRequest(req, res).catch((err) => {
+      console.warn("[remote-media] request failed:", err);
+      if (!res.headersSent) res.status(502).type("text/plain").send("The sharing server could not be reached.");
+      else res.destroy();
+    });
   });
 
   // The device data plane. No body parser: the payload is a raw audio file and

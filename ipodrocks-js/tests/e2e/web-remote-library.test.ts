@@ -116,7 +116,10 @@ test.afterAll(async ({ request }) => {
     await exited;
   }
   await signIn(request);
-  if (shareId) await invoke(request, "share:delete", shareId);
+  if (shareId) {
+    await invoke(request, "share:revoke", shareId).catch(() => undefined);
+    await invoke(request, "share:delete", shareId).catch(() => undefined);
+  }
   if (folderId) await invoke(request, "library:removeFolder", folderId);
   fs.rmSync(sharerDir, { recursive: true, force: true });
   fs.rmSync(recipientDir, { recursive: true, force: true });
@@ -192,6 +195,54 @@ test("keeping it offline makes it an ordinary library track", async () => {
 
   const libs = await onRecipient<{ libraries: { cachedCount: number }[] }>("remote:list");
   expect(libs.libraries[0].cachedCount).toBe(1);
+});
+
+test("removing the offline copy takes the track back out, by channel and by Rocksy", async () => {
+  const cachedCount = async () =>
+    (await onRecipient<{ libraries: { cachedCount: number; offlineJob: unknown }[] }>("remote:list")).libraries[0];
+  const localTracks = async () =>
+    (await onRecipient<{ path: string }[]>("library:getTracks", { limit: 500 })).filter((t) =>
+      t.path.includes(`remote-cache${path.sep}${remoteId}`)
+    );
+  const listed = await onRecipient<{ tracks: { id: number; cached: boolean }[] }>("remote:tracks", remoteId, {
+    hideLocalDuplicates: false,
+  });
+  const trackId = listed.tracks[0].id;
+  expect(listed.tracks[0].cached).toBe(true);
+  const copy = (await localTracks())[0].path;
+
+  // The channel: the file and its library track both go; the catalogue stays.
+  expect(await onRecipient("remote:evict", remoteId, [trackId])).toEqual({ removed: 1 });
+  expect(fs.existsSync(copy)).toBe(false);
+  expect(await localTracks()).toHaveLength(0);
+  expect(await cachedCount()).toMatchObject({ cachedCount: 0, offlineJob: null });
+  const after = await onRecipient<{ tracks: { cached: boolean }[] }>("remote:tracks", remoteId, {
+    hideLocalDuplicates: false,
+  });
+  expect(after.tracks).toHaveLength(1);
+  expect(after.tracks[0].cached).toBe(false);
+
+  // Nothing is downloading, so there is nothing to stop — and saying so is
+  // not an error.
+  expect(await onRecipient("remote:cancelKeep", remoteId)).toEqual({ cancelled: false });
+  expect(await onRecipient<{ error?: string }>("remote:cancelKeep", 987654)).toEqual({
+    error: expect.stringMatching(/not found/i),
+  });
+
+  // Rocksy: keep it again, then drop it again, both through the tools.
+  const viaTool = (tool: string, args: Record<string, unknown>) =>
+    onRecipient("assistant:confirmAction", { toolCallId: "e2e", tool, args, summary: tool });
+  await viaTool("remote_library_keep_offline", { library_id: remoteId, track_ids: [trackId] });
+  expect((await cachedCount()).cachedCount).toBe(1);
+  await viaTool("remote_library_evict", { library_id: remoteId, track_ids: [trackId] });
+  expect((await cachedCount()).cachedCount).toBe(0);
+  expect(await localTracks()).toHaveLength(0);
+  await viaTool("remote_library_cancel_keep", { library_id: remoteId });
+
+  // Back as the next tests expect it: one copy kept.
+  const kept = await onRecipient<{ downloaded: number }>("remote:keepOffline", remoteId, [trackId]);
+  expect(kept.downloaded).toBe(1);
+  expect((await cachedCount()).cachedCount).toBe(1);
 });
 
 test("the Library panel renders the remote library", async ({ page }) => {

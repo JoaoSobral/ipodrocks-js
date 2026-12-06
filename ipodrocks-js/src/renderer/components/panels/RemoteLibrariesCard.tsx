@@ -7,6 +7,7 @@ import { Modal } from "../common/Modal";
 import { Spinner } from "../common/Spinner";
 import {
   addRemoteLibrary,
+  cancelRemoteKeep,
   evictRemoteOffline,
   isDenied,
   keepRemoteOffline,
@@ -36,6 +37,10 @@ const STATUS: Record<RemoteLibrary["status"], { label: string; dot: string }> = 
   revoked: { label: "No longer shared", dot: "bg-destructive" },
   error: { label: "Needs attention", dot: "bg-warning" },
 };
+
+/** Tracks fetched per page of the browser. */
+const PAGE_SIZE = 500;
+const JOB_POLL_MS = 1500;
 
 function gb(n: number): string {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -133,6 +138,7 @@ export function RemoteLibrariesCard({
                 {lib.name}{" "}
                 <span className="text-muted-foreground">
                   · Remote · {lib.trackCount} tracks · {gb(lib.totalBytes)} · {lib.cachedCount} offline
+                  {lib.offlineJob ? ` · downloading ${lib.offlineJob.done} / ${lib.offlineJob.total}` : ""}
                 </span>
               </p>
               <p className="text-[10px] text-muted-foreground truncate" title={lib.lastError ?? undefined}>
@@ -213,7 +219,13 @@ function AddRemoteLibraryModal({ onClose, onAdded }: { onClose: () => void; onAd
         setError(r.error);
         return;
       }
-      toast.success(`Added ${r.library.name} — ${r.library.trackCount} tracks (key ${r.library.sharerFingerprint})`);
+      if (r.warning) {
+        // Paired, but the first catalogue fetch failed. The library is kept —
+        // the invite is single-use — and ⟳ retries it.
+        toast.warning(`Added ${r.library.name}, but its catalogue could not be fetched yet: ${r.warning}`);
+      } else {
+        toast.success(`Added ${r.library.name} — ${r.library.trackCount} tracks (key ${r.library.sharerFingerprint})`);
+      }
       onAdded();
     } finally {
       setBusy(false);
@@ -283,22 +295,71 @@ function RemoteLibraryBrowser({
   const [showDupes, setShowDupes] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [playing, setPlaying] = useState<number | null>(null);
+  const [job, setJob] = useState<RemoteLibrary["offlineJob"]>(library.offlineJob ?? null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
 
-  const load = useCallback(async () => {
-    const r = await listRemoteTracks(library.id, { search, limit: 2000, hideLocalDuplicates: !showDupes });
-    if (isDenied(r)) {
-      toast.error(r.error);
-      return;
-    }
-    setTracks(r.tracks);
-    setTotal(r.total);
-  }, [library.id, search, showDupes]);
+  const load = useCallback(
+    async (count: number = PAGE_SIZE) => {
+      const r = await listRemoteTracks(library.id, { search, limit: count, hideLocalDuplicates: !showDupes });
+      if (isDenied(r)) {
+        toast.error(r.error);
+        return;
+      }
+      setTracks(r.tracks);
+      setTotal(r.total);
+    },
+    [library.id, search, showDupes]
+  );
 
   useEffect(() => {
     const t = setTimeout(() => void load(), 200);
     return () => clearTimeout(t);
   }, [load]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const r = await listRemoteTracks(library.id, {
+        search,
+        offset: tracks.length,
+        limit: PAGE_SIZE,
+        hideLocalDuplicates: !showDupes,
+      });
+      if (isDenied(r)) {
+        toast.error(r.error);
+        return;
+      }
+      setTracks((prev) => [...prev, ...r.tracks]);
+      setTotal(r.total);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  // A keep can run for a long time, and can have been started before this
+  // dialog was opened (or by someone else). Its progress lives on the server.
+  const watching = busy !== null || job != null;
+  useEffect(() => {
+    let stop = false;
+    const poll = async () => {
+      const r = await listRemoteLibraries().catch(() => null);
+      if (stop || !r || isDenied(r)) return;
+      setJob(r.libraries.find((l) => l.id === library.id)?.offlineJob ?? null);
+    };
+    void poll();
+    if (!watching) return;
+    const t = setInterval(() => void poll(), JOB_POLL_MS);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, [library.id, watching]);
+
+  async function cancelKeep() {
+    const r = await cancelRemoteKeep(library.id);
+    if (isDenied(r)) toast.error(r.error);
+  }
 
   const albums = useMemo(() => {
     const m = new Map<string, RemoteTrack[]>();
@@ -331,9 +392,11 @@ function RemoteLibraryBrowser({
       } else {
         if (r.downloaded > 0) toast.success(`${r.downloaded} track(s) kept offline — they are now in your library`);
         if (r.failed > 0) toast.error(`${r.failed} failed: ${r.errors[0] ?? ""}`);
+        if (r.cancelled) toast.message("Stopped. Tracks already downloaded were kept.");
+        if (r.note) toast.message(r.note);
         onLibraryChanged?.();
       }
-      await load();
+      await load(Math.max(PAGE_SIZE, tracks.length));
     } finally {
       setBusy(null);
     }
@@ -345,7 +408,7 @@ function RemoteLibraryBrowser({
       const r = await evictRemoteOffline(library.id, ids);
       if (isDenied(r)) toast.error(r.error);
       onLibraryChanged?.();
-      await load();
+      await load(Math.max(PAGE_SIZE, tracks.length));
     } finally {
       setBusy(null);
     }
@@ -374,6 +437,20 @@ function RemoteLibraryBrowser({
         <p className="text-[11px] text-muted-foreground">
           {total} track(s){total > tracks.length ? `, showing ${tracks.length}` : ""}
         </p>
+        {job && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-md border border-border px-2 py-1"
+            data-testid="remote-keep-progress"
+          >
+            <span className="text-[11px] text-foreground">
+              Keeping offline: {job.done} / {job.total}
+              {job.failed > 0 ? ` · ${job.failed} failed` : ""}
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => void cancelKeep()} data-testid="remote-keep-cancel">
+              Stop
+            </Button>
+          </div>
+        )}
         <audio ref={audio} controls className="w-full h-8" onEnded={() => setPlaying(null)} />
         <div className="max-h-[50vh] overflow-y-auto space-y-3 pr-1">
           {albums.map(([key, list]) => {
@@ -429,6 +506,13 @@ function RemoteLibraryBrowser({
               </section>
             );
           })}
+          {total > tracks.length && (
+            <div className="flex justify-center">
+              <Button size="sm" variant="ghost" disabled={loadingMore} onClick={() => void loadMore()} data-testid="remote-load-more">
+                {loadingMore ? "Loading…" : `Show more (${total - tracks.length} left)`}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </Modal>

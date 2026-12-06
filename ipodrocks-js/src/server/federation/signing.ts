@@ -4,8 +4,10 @@ import { getSetting, setSetting } from "../db";
 /**
  * Server-to-server request signing for library sharing.
  *
- * A peer never holds a reusable secret. Each server has one Ed25519 key pair,
- * the sharer binds the recipient's public key to a share at pairing time, and
+ * A peer never holds a reusable secret. Each server has one Ed25519 key pair
+ * it countersigns with as a sharer; as a recipient it makes a fresh pair per
+ * pairing (`generatePairingKey`). The sharer binds that public key to the
+ * share, and
  * every later request is signed over a canonical string — method, path, share
  * id, a timestamp and a nonce. A captured request is good for one use inside a
  * five-minute window, and a stolen database dump of the *sharer* yields
@@ -221,13 +223,54 @@ export function verifyRequest(
 }
 
 // ---------------------------------------------------------------------------
+// Per-pairing recipient keys
+// ---------------------------------------------------------------------------
+
+/**
+ * A fresh Ed25519 pair for one pairing, as the recipient stores it.
+ *
+ * A recipient signs for each sharer with a key of its own, never the server
+ * key: the signed string names no sharer, so one key bound at two sharers
+ * would let either replay a request to the other inside the skew window and
+ * read what that one shared. With a key per pairing a captured signature
+ * verifies nowhere else, and removing a remote library destroys the only key
+ * that share will ever accept.
+ */
+export function generatePairingKey(): { publicKey: string; privateKey: string } {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  return {
+    publicKey: publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+    privateKey: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"),
+  };
+}
+
+/** Rebuilds a stored pairing key. Throws on anything that is not Ed25519. */
+export function pairingKeyPair(publicKey: string, privateKey: string): ServerKeyPair {
+  const key = crypto.createPrivateKey({
+    key: Buffer.from(privateKey, "base64url"),
+    format: "der",
+    type: "pkcs8",
+  });
+  if (key.asymmetricKeyType !== "ed25519") throw new Error("Not an Ed25519 key");
+  return { publicKey, privateKey: key };
+}
+
+// ---------------------------------------------------------------------------
 // Response countersignature
 // ---------------------------------------------------------------------------
 
 export const HDR_RESPONSE_SIGNATURE = "x-ipodrocks-response-sig";
+/** base64url SHA-256 of a JSON answer's body; absent on a streamed one. */
+export const HDR_BODY_DIGEST = "x-ipodrocks-body-sha256";
+/** What the digest field holds when the body is streamed and not digested. */
+export const NO_BODY_DIGEST = "-";
 
-function responseString(shareId: string, nonce: string): string {
-  return ["ipodrocks-federation-response-v1", shareId, nonce].join("\n");
+export function bodyDigest(body: Buffer | string): string {
+  return crypto.createHash("sha256").update(body).digest("base64url");
+}
+
+function responseString(shareId: string, nonce: string, status: number, digest: string): string {
+  return ["ipodrocks-federation-response-v2", shareId, nonce, String(status), digest].join("\n");
 }
 
 /**
@@ -236,14 +279,21 @@ function responseString(shareId: string, nonce: string): string {
  * an earlier answer: it proves *this* response came from the key the
  * recipient pinned at pairing — which TLS alone does not, once a hostname is
  * re-pointed at another box with a valid certificate of its own.
+ *
+ * It covers the **status** and, for a JSON answer, the **body digest**. A
+ * signature over the nonce alone proved only that the sharer saw the request:
+ * anything relaying to the real sharer could keep the header and rewrite a 200
+ * into a 410, and the recipient purges every offline copy on a 410.
  */
 export function signResponse(
   shareId: string,
   nonce: string,
+  status: number,
+  digest: string = NO_BODY_DIGEST,
   keyPair: ServerKeyPair = getServerKeyPair()
 ): string {
   return crypto
-    .sign(null, Buffer.from(responseString(shareId, nonce)), keyPair.privateKey)
+    .sign(null, Buffer.from(responseString(shareId, nonce, status, digest)), keyPair.privateKey)
     .toString("base64url");
 }
 
@@ -251,13 +301,15 @@ export function verifyResponse(
   sharerKey: crypto.KeyObject,
   shareId: string,
   nonce: string,
+  status: number,
+  digest: string,
   signature: string | null | undefined
 ): boolean {
-  if (!signature || signature.length > 128) return false;
+  if (!signature || signature.length > 128 || digest.length > 64) return false;
   try {
     return crypto.verify(
       null,
-      Buffer.from(responseString(shareId, nonce)),
+      Buffer.from(responseString(shareId, nonce, status, digest)),
       sharerKey,
       Buffer.from(signature, "base64url")
     );

@@ -1639,6 +1639,15 @@ const library_remove_folder: AiTool = {
   async run(args, ctx) {
     const folderId = Number(args.folder_id);
     if (!Number.isInteger(folderId) || folderId <= 0) throw new Error("Invalid folder_id");
+    // Same refusal as `library:removeFolder`: a remote library's offline
+    // copies are removed from Remote libraries, which also deletes the files.
+    const { managedFolderOwner } = await import("../ipc/library");
+    const managed = managedFolderOwner(folderId);
+    if (managed) {
+      return {
+        error: `This folder holds offline copies from the remote library "${managed.name}". Use remote_library_evict or remote_library_remove instead.`,
+      };
+    }
     const ok = ctx.getLibrary().removeLibraryFolder(folderId, true);
     if (!ok) throw new Error("Folder not found or could not be removed");
     logActivity(ctx.db, "remove_folder", `AI removed folder #${folderId}`);
@@ -2826,10 +2835,20 @@ const share_list: AiTool = {
     const listed = listSharesFor(ctx);
     if ("error" in listed) return listed;
     const { getLibraryDb } = await import("../ipc/common");
+    const { isInsideRemoteCache } = await import("../remote-library/store");
     const db = getLibraryDb();
+    const folders = db.prepare("SELECT id, name, content_type, path FROM library_folders").all() as {
+      id: number;
+      name: string;
+      content_type: string;
+      path: string;
+    }[];
     return {
       ...listed,
-      shareableFolders: db.prepare("SELECT id, name, content_type FROM library_folders WHERE id NOT IN (SELECT cache_folder_id FROM remote_libraries WHERE cache_folder_id IS NOT NULL)").all(),
+      // A friend's offline copies are never ours to share on.
+      shareableFolders: folders
+        .filter((f) => !isInsideRemoteCache(f.path))
+        .map(({ id, name, content_type }) => ({ id, name, content_type })),
       shareablePlaylists: db.prepare("SELECT id, name FROM playlists ORDER BY name").all(),
     };
   },
@@ -2885,10 +2904,27 @@ const share_revoke: AiTool = {
   },
 };
 
+const share_delete: AiTool = {
+  name: "share_delete",
+  description:
+    "Delete a library share's record by id (from share_list) — for tidying up a share that is revoked, expired or was never accepted. A share a friend's server still uses must be revoked first with share_revoke; this refuses otherwise. Owner only.",
+  parameters: {
+    type: "object",
+    properties: { share_id: { type: "string", description: "The share id from share_list." } },
+    required: ["share_id"],
+  },
+  kind: "write-destructive",
+  summarize: (a) => `Delete library share ${a.share_id}`,
+  async run(args, ctx) {
+    const { deleteShareFor } = await import("../ipc/shares");
+    return deleteShareFor(ctx, args.share_id);
+  },
+};
+
 const remote_library_list: AiTool = {
   name: "remote_library_list",
   description:
-    "List the remote libraries on this server — other people's iPodRocks libraries shared with us — with status (active, offline, revoked, error), track counts, how many are kept offline, and whether offline copies are allowed.",
+    "List the remote libraries on this server — other people's iPodRocks libraries shared with us — with status (active, offline, revoked, error), track counts, how many are kept offline, whether offline copies are allowed, and the Keep-offline download in progress if there is one (offlineJob: total/done/failed).",
   parameters: { type: "object", properties: {}, required: [] },
   kind: "read",
   summarize: () => "List remote libraries",
@@ -2987,6 +3023,58 @@ const remote_library_keep_offline: AiTool = {
   },
 };
 
+const remote_library_evict: AiTool = {
+  name: "remote_library_evict",
+  description:
+    "Remove offline copies of tracks from a remote library: deletes the downloaded files, so those tracks leave the local library (with their ratings, play history and playlist entries) and stop syncing to devices. The tracks stay in the remote catalogue and can still be streamed or kept again. Give track_ids (from remote_library_search) or a query matching title/artist/album.",
+  parameters: {
+    type: "object",
+    properties: {
+      library_id: { type: "number" },
+      track_ids: { type: "array", items: { type: "number" } },
+      query: { type: "string", description: "Drop the offline copy of every track matching this, e.g. an album name." },
+    },
+    required: ["library_id"],
+  },
+  kind: "write-destructive",
+  summarize: (a) => `Remove offline copies from remote library ${a.library_id}`,
+  async run(args) {
+    const { evictOfflineFor } = await import("../ipc/remote-library");
+    let ids = Array.isArray(args.track_ids) ? args.track_ids : [];
+    if (ids.length === 0 && typeof args.query === "string" && args.query.trim()) {
+      const { getLibraryDb } = await import("../ipc/common");
+      const { listRemoteTracks } = await import("../remote-library/store");
+      if (typeof args.library_id !== "number") return { error: "Remote library not found." };
+      ids = listRemoteTracks(getLibraryDb(), args.library_id, {
+        search: args.query,
+        limit: 2000,
+        hideLocalDuplicates: false,
+      })
+        .tracks.filter((t) => t.cached)
+        .map((t) => t.id);
+    }
+    if (ids.length === 0) return { error: "Say which tracks: give track_ids or a query." };
+    return evictOfflineFor(args.library_id, ids);
+  },
+};
+
+const remote_library_cancel_keep: AiTool = {
+  name: "remote_library_cancel_keep",
+  description:
+    "Stop the \"Keep offline\" download running for a remote library. Tracks already downloaded stay. remote_library_list shows whether one is running (offlineJob).",
+  parameters: {
+    type: "object",
+    properties: { library_id: { type: "number" } },
+    required: ["library_id"],
+  },
+  kind: "write-safe",
+  summarize: (a) => `Stop keeping tracks from remote library ${a.library_id} offline`,
+  async run(args) {
+    const { cancelKeepOfflineFor } = await import("../ipc/remote-library");
+    return cancelKeepOfflineFor(args.library_id);
+  },
+};
+
 const remote_library_remove: AiTool = {
   name: "remote_library_remove",
   description:
@@ -3077,11 +3165,14 @@ export const AI_TOOLS: AiTool[] = [
   share_list,
   share_create,
   share_revoke,
+  share_delete,
   remote_library_list,
   remote_library_search,
   remote_library_add,
   remote_library_refresh,
   remote_library_keep_offline,
+  remote_library_evict,
+  remote_library_cancel_keep,
   remote_library_remove,
 ];
 

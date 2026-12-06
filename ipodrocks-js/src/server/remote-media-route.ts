@@ -7,6 +7,7 @@ import {
   containedCachePath,
   getRemoteLibraryRow,
   remoteTrackById,
+  setRemoteStatus,
   targetFor,
 } from "../main/remote-library/store";
 import { contentTypeFor, parseRange } from "./media-route";
@@ -103,8 +104,14 @@ export async function handleRemoteMediaRequest(req: Request, res: Response): Pro
     );
   } catch (err) {
     if (err instanceof PeerError && err.kind === "revoked") {
-      const { handlePeerFailure } = await import("../main/remote-library/catalog-sync");
-      await handlePeerFailure(db, row.id, err);
+      // Contained: this handler is called with `void`, and the daemon has no
+      // unhandledRejection handler to catch a throw out of the cleanup.
+      try {
+        const { handlePeerFailure } = await import("../main/remote-library/catalog-sync");
+        await handlePeerFailure(db, row.id, err);
+      } catch (cleanupErr) {
+        console.warn("[remote-media] could not record a revocation:", cleanupErr);
+      }
     }
     if (!res.headersSent) {
       res
@@ -115,11 +122,30 @@ export async function handleRemoteMediaRequest(req: Request, res: Response): Pro
     return;
   }
 
+  // Anything but the three media answers is an error, and its body is the
+  // peer's JSON: never piped out under an audio Content-Type.
+  if (![200, 206, 416].includes(upstream.status)) {
+    await upstream.body?.cancel().catch(() => undefined);
+    res
+      .status(upstream.status === 404 ? 404 : 502)
+      .type("text/plain")
+      .send(upstream.status === 404 ? "This track is no longer shared." : "The sharing server could not serve this track.");
+    return;
+  }
+  // The sharer answered a signed request: whatever the list says, it is up.
+  if (row.status === "offline") {
+    try {
+      setRemoteStatus(db, row.id, "active", null);
+    } catch {
+      /* a status dot is not worth failing a stream over */
+    }
+  }
+
   // Only the headers a media element needs, never anything else the peer sent
   // — and never its Content-Type: a sharer answering `text/html` would be
   // serving a page from *our* origin. The type comes from the catalogue path,
   // whose extension `cleanRelPath()` already required to be audio.
-  res.status([200, 206, 416].includes(upstream.status) ? upstream.status : 502);
+  res.status(upstream.status);
   res.setHeader("Content-Type", contentTypeFor(track.cache_path));
   res.setHeader("Content-Disposition", "inline");
   for (const name of ["content-length", "content-range", "accept-ranges"]) {

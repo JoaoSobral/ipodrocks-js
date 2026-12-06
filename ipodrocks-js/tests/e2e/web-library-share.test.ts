@@ -61,9 +61,13 @@ function sign(urlPath: string, key: crypto.KeyObject = peer.privateKey) {
   };
 }
 
-function countersigned(nonce: string, sig: string | undefined): boolean {
+/**
+ * The countersignature, assembled by hand rather than through the app's own
+ * signer: it covers the request's nonce, the status and the body's digest.
+ */
+function countersigned(nonce: string, sig: string | undefined, status: number, digest: string): boolean {
   if (!sig) return false;
-  const msg = ["ipodrocks-federation-response-v1", shareId, nonce].join("\n");
+  const msg = ["ipodrocks-federation-response-v2", shareId, nonce, String(status), digest].join("\n");
   return crypto.verify(null, Buffer.from(msg), sharerKey, Buffer.from(sig, "base64url"));
 }
 
@@ -83,7 +87,11 @@ test.beforeAll(async ({ request }) => {
 
 test.afterAll(async ({ request }) => {
   await signIn(request);
-  if (shareId) await invoke(request, "share:delete", shareId);
+  if (shareId) {
+    // A share a server still holds is refused deletion until it is revoked.
+    await invoke(request, "share:revoke", shareId).catch(() => undefined);
+    await invoke(request, "share:delete", shareId).catch(() => undefined);
+  }
   if (folderId) await invoke(request, "library:removeFolder", folderId);
   fs.rmSync(seedDir, { recursive: true, force: true });
 });
@@ -142,7 +150,14 @@ test("a signed request gets the countersigned catalogue and the audio", async ()
   const { headers, nonce } = sign(url);
   const res = await ctx.get(url, { headers });
   expect(res.status()).toBe(200);
-  expect(countersigned(nonce, res.headers()["x-ipodrocks-response-sig"])).toBe(true);
+  const sig = res.headers()["x-ipodrocks-response-sig"];
+  const digest = crypto.createHash("sha256").update(await res.body()).digest("base64url");
+  expect(res.headers()["x-ipodrocks-body-sha256"]).toBe(digest);
+  expect(countersigned(nonce, sig, 200, digest)).toBe(true);
+  // The same header beside a "410", or beside another body, proves nothing:
+  // a relay cannot turn this answer into a revocation.
+  expect(countersigned(nonce, sig, 410, digest)).toBe(false);
+  expect(countersigned(nonce, sig, 200, crypto.createHash("sha256").update("{}").digest("base64url"))).toBe(false);
 
   const cat = (await res.json()) as { items: { ref: string; relPath: string; title: string | null }[] };
   expect(cat.items).toHaveLength(1);
@@ -154,6 +169,23 @@ test("a signed request gets the countersigned catalogue and the audio", async ()
   expect(media.status()).toBe(206);
   expect((await media.body()).length).toBe(100);
   await ctx.dispose();
+});
+
+test("a share a server holds cannot be deleted out from under it", async ({ request }) => {
+  await signIn(request);
+  // Deleted outright the peer would get the anonymous 404, not the signed 410,
+  // and could not tell "revoked" from "unreachable" — it would keep its copies.
+  const refused = await invoke<{ error?: string }>(request, "share:delete", shareId);
+  expect(refused.error).toMatch(/revoke it first/i);
+  // Rocksy's twin runs the same function and is refused the same way.
+  await invoke(request, "assistant:confirmAction", {
+    toolCallId: "e2e",
+    tool: "share_delete",
+    args: { share_id: shareId },
+    summary: "Delete the share",
+  });
+  const list = await invoke<{ shares: { id: string; status: string }[] }>(request, "share:list");
+  expect(list.shares.find((s) => s.id === shareId)?.status).toBe("active");
 });
 
 test("revoking takes effect on the very next request", async ({ request }) => {
@@ -192,7 +224,15 @@ test("the Settings → Sharing card creates and revokes a share", async ({ page 
     await expect(row).toContainText("Waiting for the invite to be used");
     await page.getByTestId(`share-revoke-${id}`).click();
     await expect(row).toContainText("Revoked");
-    await invoke(page.request, "share:delete", id);
+    // Tidied up the way Rocksy would: `share_delete`, now that it is revoked.
+    await invoke(page.request, "assistant:confirmAction", {
+      toolCallId: "e2e",
+      tool: "share_delete",
+      args: { share_id: id },
+      summary: "Delete the revoked share",
+    });
+    const list = await invoke<{ shares: { id: string }[] }>(page.request, "share:list");
+    expect(list.shares.some((s) => s.id === id)).toBe(false);
   } finally {
     await setMpcReminderDisabled(page.request, previous);
   }

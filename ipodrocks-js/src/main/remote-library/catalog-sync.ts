@@ -9,7 +9,7 @@ import {
   targetFor,
   type CleanCatalogItem,
 } from "./store";
-import { purgeRemoteCache } from "./cache";
+import { purgeRemoteCache, removeStrandedCopies } from "./cache";
 
 /**
  * Pulls a remote library's catalogue into `remote_tracks`.
@@ -23,10 +23,14 @@ import { purgeRemoteCache } from "./cache";
  *   emptied. The sharer cannot reach into this server to delete anything, so
  *   honouring the revocation is this code's job;
  * - **downloads turned off** → the cache is purged too, for the same reason;
- * - **rejected / unverified** → `error`, with the message, and nothing from
- *   that host is used;
+ * - **rejected / unverified / invalid** → `error`, with the message, and
+ *   nothing from that host is used;
  * - **unreachable / busy** → `offline`; the catalogue stays and cached
- *   copies keep playing.
+ *   copies keep playing. That includes an *unsigned* 5xx or 429 — a tunnel
+ *   that is down, the sharer's flood limiter — and a clock too far out.
+ *
+ * A copy whose catalogue row went away (the track left the share, or its path
+ * moved) is deleted here too: no row points at it, so nothing else could.
  */
 
 const PAGE = 1000;
@@ -101,8 +105,23 @@ async function doRefresh(db: Database.Database, id: number, signal?: AbortSignal
       }
       offset = next;
     }
+    // A revocation seen by another request while these pages were in flight
+    // (a stream, a keep) has already purged and emptied this library. Writing
+    // the catalogue now would bring it back as `active`.
+    const current = getRemoteLibraryRow(db, id);
+    if (!current) return { error: "Remote library not found." };
+    if (current.status === "revoked") return { error: "The owner of this library has stopped sharing it." };
     const totalBytes = items.reduce((n, i) => n + (i.fileSize ?? 0), 0);
-    replaceCatalog(db, id, items, { trackCount: items.length, totalBytes });
+    const stranded = replaceCatalog(db, id, items, { trackCount: items.length, totalBytes });
+    if (stranded.length > 0) {
+      const removed = await removeStrandedCopies(db, id, stranded).catch((err) => {
+        console.warn("[remote-library] could not remove stranded copies:", err);
+        return 0;
+      });
+      if (removed > 0) {
+        console.warn(`[remote-library] ${row.name}: removed ${removed} offline cop(ies) no longer in the share`);
+      }
+    }
     if (dropped > 0) {
       console.warn(`[remote-library] ${row.name}: skipped ${dropped} catalogue entries that failed validation`);
     }
@@ -133,31 +152,46 @@ export async function handlePeerFailure(db: Database.Database, id: number, err: 
 }
 
 let timer: NodeJS.Timeout | null = null;
+let firstRun: NodeJS.Timeout | null = null;
 
-/** Refreshes every live remote library every six hours. Started with the web server. */
+/** How long after the server starts the first refresh runs. */
+export const FIRST_REFRESH_DELAY_MS = 60 * 1000;
+
+function refreshAll(getDb: () => Database.Database): void {
+  let db: Database.Database;
+  try {
+    db = getDb();
+  } catch {
+    return;
+  }
+  const ids = db
+    .prepare("SELECT id FROM remote_libraries WHERE status != 'revoked'")
+    .all() as { id: number }[];
+  void (async () => {
+    for (const { id } of ids) {
+      await refreshRemoteLibrary(db, id).catch(() => undefined);
+    }
+  })();
+}
+
+/**
+ * Refreshes every live remote library a minute after the web server starts,
+ * then every six hours. The early run is what makes a status left behind by
+ * the last session ("offline" from a tunnel that has since come back) true
+ * again without waiting six hours for it.
+ */
 export function startRemoteLibraryScheduler(getDb: () => Database.Database): () => void {
   stopRemoteLibraryScheduler();
-  timer = setInterval(() => {
-    let db: Database.Database;
-    try {
-      db = getDb();
-    } catch {
-      return;
-    }
-    const ids = db
-      .prepare("SELECT id FROM remote_libraries WHERE status != 'revoked'")
-      .all() as { id: number }[];
-    void (async () => {
-      for (const { id } of ids) {
-        await refreshRemoteLibrary(db, id).catch(() => undefined);
-      }
-    })();
-  }, REFRESH_INTERVAL_MS);
+  firstRun = setTimeout(() => refreshAll(getDb), FIRST_REFRESH_DELAY_MS);
+  firstRun.unref?.();
+  timer = setInterval(() => refreshAll(getDb), REFRESH_INTERVAL_MS);
   timer.unref?.();
   return stopRemoteLibraryScheduler;
 }
 
 export function stopRemoteLibraryScheduler(): void {
   if (timer) clearInterval(timer);
+  if (firstRun) clearTimeout(firstRun);
   timer = null;
+  firstRun = null;
 }

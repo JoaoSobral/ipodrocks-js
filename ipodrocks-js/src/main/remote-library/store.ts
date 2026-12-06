@@ -4,6 +4,8 @@ import type Database from "better-sqlite3";
 import { getUserDataPath } from "../host";
 import { sanitizeDevicePathComponent } from "../utils/device-path";
 import { AUDIO_EXTENSIONS } from "../utils/audio-extensions";
+import { normalizePath } from "../utils/normalize-path";
+import { escapeLike } from "../utils/sql-like";
 import { getServerDb } from "../../server/db";
 import { keyFingerprint } from "../../server/federation/signing";
 import type { CfAccessCredentials, PeerTarget } from "./peer-client";
@@ -14,9 +16,15 @@ import type { CfAccessCredentials, PeerTarget } from "./peer-client";
  * The catalogue lives in `remote_tracks` and is *not* part of `tracks`: too
  * much code assumes `tracks.path` is a local file. A track becomes an ordinary
  * library track only once it is kept offline — downloaded under
- * `remoteCacheRoot(id)`, which is a managed library folder the scanner indexes
- * like any other, so sync, shadow libraries, ratings and the Rockbox matcher
- * see a normal file and need no remote-awareness at all.
+ * `remoteCacheRoot(id)/<content type>`, each a managed library folder the
+ * scanner indexes like any other, so sync, shadow libraries, ratings and the
+ * Rockbox matcher see a normal file and need no remote-awareness at all.
+ *
+ * **"Managed" is a fact about a path, never about a folder id.** Everything
+ * that must treat cached copies specially — the re-share exclusion, the
+ * refusal to remove the folder by hand, the purge — asks whether a path is
+ * under `remoteCacheBase()`. A folder id can be re-pointed by scanning the
+ * same files as another folder; a path cannot.
  *
  * Everything in a catalogue row is the peer's word and is cleaned here, once,
  * on the way in (`sanitizeCatalogItem`): text bounded and stripped of control
@@ -38,7 +46,6 @@ export interface RemoteLibraryRow {
   last_error: string | null;
   track_count: number;
   total_bytes: number;
-  cache_folder_id: number | null;
   last_synced_at: number | null;
   created_at: number;
 }
@@ -74,8 +81,12 @@ export function remoteCacheBase(): string {
   } catch {
     /* not created yet; the host creates it before anything is cached */
   }
-  return path.join(base, "remote-cache");
+  // NFC, as the scanner stores every `tracks.path`: one spelling everywhere.
+  return normalizePath(path.join(base, "remote-cache"));
 }
+
+export type RemoteContentType = "music" | "podcast" | "audiobook";
+export const REMOTE_CONTENT_TYPES: readonly RemoteContentType[] = ["music", "podcast", "audiobook"];
 
 export function remoteCacheRoot(remoteLibraryId: number): string {
   if (!Number.isSafeInteger(remoteLibraryId) || remoteLibraryId <= 0) {
@@ -84,17 +95,68 @@ export function remoteCacheRoot(remoteLibraryId: number): string {
   return path.join(remoteCacheBase(), String(remoteLibraryId));
 }
 
+/**
+ * Where one content type's copies live. One library folder per type, because
+ * a library folder has exactly one content type and the sync routes on it — a
+ * kept podcast in a music folder would land in the device's Music folder.
+ */
+export function remoteCacheTypeRoot(remoteLibraryId: number, type: RemoteContentType): string {
+  return path.join(remoteCacheRoot(remoteLibraryId), type);
+}
+
+/**
+ * The managed folder a path names, or null: exactly
+ * `<base>/<id>/<music|podcast|audiobook>` and nothing above, below or beside.
+ */
+export function parseManagedCacheFolder(p: string): { remoteLibraryId: number; type: RemoteContentType } | null {
+  const rel = path.relative(remoteCacheBase(), normalizePath(path.resolve(p)));
+  const parts = rel.split(path.sep);
+  if (parts.length !== 2 || !/^[1-9]\d{0,14}$/.test(parts[0])) return null;
+  const type = REMOTE_CONTENT_TYPES.find((t) => t === parts[1]);
+  return type ? { remoteLibraryId: Number(parts[0]), type } : null;
+}
+
+/** True when two paths overlap: equal, or one inside the other. */
+export function overlapsRemoteCache(p: string): boolean {
+  const base = remoteCacheBase();
+  const resolved = normalizePath(path.resolve(p));
+  if (isInsideRemoteCache(resolved)) return true;
+  const rel = path.relative(resolved, base);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * `tracks.path NOT LIKE ?` parameter matching every cached copy. With the
+ * trailing separator, so `remote-cache-old/` beside the base does not match.
+ */
+export function remoteCacheLikePattern(): string {
+  return escapeLike(remoteCacheBase() + path.sep) + "%";
+}
+
+/** The managed library folders of one remote library, by path. */
+export function managedCacheFolders(
+  db: Database.Database,
+  remoteLibraryId: number
+): { id: number; path: string; content_type: string }[] {
+  const root = remoteCacheRoot(remoteLibraryId);
+  return (
+    db
+      .prepare("SELECT id, path, content_type FROM library_folders WHERE path = ? OR path LIKE ? ESCAPE '\\'")
+      .all(root, escapeLike(root + path.sep) + "%") as { id: number; path: string; content_type: string }[]
+  );
+}
+
 /** True when `p` is the cache base or anything under it. Lexical; callers that
  *  got `p` from a client realpath it first. */
 export function isInsideRemoteCache(p: string): boolean {
-  const rel = path.relative(remoteCacheBase(), path.resolve(p));
+  const rel = path.relative(remoteCacheBase(), normalizePath(path.resolve(p)));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 /** The one containment check for a path we are about to write or delete. */
 export function containedCachePath(remoteLibraryId: number, p: string): string | null {
   const root = remoteCacheRoot(remoteLibraryId);
-  const resolved = path.resolve(p);
+  const resolved = normalizePath(path.resolve(p));
   const rel = path.relative(root, resolved);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
   return resolved;
@@ -135,15 +197,27 @@ export function getRemoteLibraryRow(db: Database.Database, id: unknown): RemoteL
   return (db.prepare("SELECT * FROM remote_libraries WHERE id = ?").get(id) as RemoteLibraryRow) ?? null;
 }
 
+/** The library already paired from this invite's origin and share id, if any. */
+export function findRemoteLibraryByShare(
+  db: Database.Database,
+  origin: string,
+  shareId: string
+): { id: number; name: string } | null {
+  return (
+    (db
+      .prepare("SELECT id, name FROM remote_libraries WHERE peer_origin = ? AND share_id = ?")
+      .get(origin, shareId) as { id: number; name: string } | undefined) ?? null
+  );
+}
+
 export function insertRemoteLibrary(
   db: Database.Database,
   input: { name: string; target: PeerTarget; allowDownload: boolean },
   now = Date.now()
 ): number | { error: string } {
-  const exists = db
-    .prepare("SELECT id FROM remote_libraries WHERE peer_origin = ? AND share_id = ?")
-    .get(input.target.origin, input.target.shareId);
-  if (exists) return { error: "This library has already been added." };
+  if (findRemoteLibraryByShare(db, input.target.origin, input.target.shareId)) {
+    return { error: "This library has already been added." };
+  }
   const info = db
     .prepare(
       `INSERT INTO remote_libraries
@@ -185,27 +259,59 @@ export function deleteRemoteLibraryRow(db: Database.Database, id: number): void 
 // Secrets (server DB, 0600)
 // ---------------------------------------------------------------------------
 
-export function setPeerSecrets(id: number, cf: CfAccessCredentials | null): void {
-  if (!cf) {
+export interface PeerSecrets {
+  cf: CfAccessCredentials | null;
+  pairingKey: { publicKey: string; privateKey: string } | null;
+}
+
+export function setPeerSecrets(id: number, secrets: PeerSecrets): void {
+  if (!secrets.cf && !secrets.pairingKey) {
     deletePeerSecrets(id);
     return;
   }
   getServerDb()
     .prepare(
-      `INSERT INTO federation_peer_secrets (remote_library_id, cf_client_id, cf_client_secret)
-       VALUES (?, ?, ?)
+      `INSERT INTO federation_peer_secrets
+         (remote_library_id, cf_client_id, cf_client_secret, pairing_public_key, pairing_private_key)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(remote_library_id) DO UPDATE SET
-         cf_client_id = excluded.cf_client_id, cf_client_secret = excluded.cf_client_secret`
+         cf_client_id = excluded.cf_client_id, cf_client_secret = excluded.cf_client_secret,
+         pairing_public_key = excluded.pairing_public_key,
+         pairing_private_key = excluded.pairing_private_key`
     )
-    .run(id, cf.clientId, cf.clientSecret);
+    .run(
+      id,
+      secrets.cf?.clientId ?? null,
+      secrets.cf?.clientSecret ?? null,
+      secrets.pairingKey?.publicKey ?? null,
+      secrets.pairingKey?.privateKey ?? null
+    );
 }
 
-export function getPeerSecrets(id: number): CfAccessCredentials | null {
+export function getPeerSecrets(id: number): PeerSecrets {
   const row = getServerDb()
-    .prepare("SELECT cf_client_id, cf_client_secret FROM federation_peer_secrets WHERE remote_library_id = ?")
-    .get(id) as { cf_client_id: string | null; cf_client_secret: string | null } | undefined;
-  if (!row?.cf_client_id || !row.cf_client_secret) return null;
-  return { clientId: row.cf_client_id, clientSecret: row.cf_client_secret };
+    .prepare(
+      `SELECT cf_client_id, cf_client_secret, pairing_public_key, pairing_private_key
+         FROM federation_peer_secrets WHERE remote_library_id = ?`
+    )
+    .get(id) as
+    | {
+        cf_client_id: string | null;
+        cf_client_secret: string | null;
+        pairing_public_key: string | null;
+        pairing_private_key: string | null;
+      }
+    | undefined;
+  return {
+    cf:
+      row?.cf_client_id && row.cf_client_secret
+        ? { clientId: row.cf_client_id, clientSecret: row.cf_client_secret }
+        : null,
+    pairingKey:
+      row?.pairing_public_key && row.pairing_private_key
+        ? { publicKey: row.pairing_public_key, privateKey: row.pairing_private_key }
+        : null,
+  };
 }
 
 export function deletePeerSecrets(id: number): void {
@@ -229,7 +335,7 @@ export function targetFor(row: RemoteLibraryRow): PeerTarget {
     shareId: row.share_id,
     sharerPublicKey: row.sharer_public_key,
     lan: row.lan === 1,
-    cf: getPeerSecrets(row.id),
+    ...getPeerSecrets(row.id),
   };
 }
 
@@ -250,7 +356,7 @@ export interface CleanCatalogItem {
   duration: number | null;
   bitrate: number | null;
   fileSize: number | null;
-  contentType: "music" | "podcast" | "audiobook";
+  contentType: RemoteContentType;
   codec: string | null;
   hash: string | null;
   relPath: string;
@@ -305,12 +411,13 @@ export function sanitizeCatalogItem(raw: unknown, remoteLibraryId: number): Clea
   if (typeof r.ref !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(r.ref)) return null;
   const relPath = cleanRelPath(r.relPath);
   if (!relPath) return null;
+  const ct: RemoteContentType =
+    r.contentType === "podcast" || r.contentType === "audiobook" ? r.contentType : "music";
   const cachePath = containedCachePath(
     remoteLibraryId,
-    path.join(remoteCacheRoot(remoteLibraryId), ...relPath.split("/"))
+    path.join(remoteCacheTypeRoot(remoteLibraryId, ct), ...relPath.split("/"))
   );
   if (!cachePath) return null;
-  const ct = r.contentType === "podcast" || r.contentType === "audiobook" ? r.contentType : "music";
   const hash = typeof r.hash === "string" && /^[A-Za-z0-9+/=_-]{8,128}$/.test(r.hash) ? r.hash : null;
   return {
     ref: r.ref,
@@ -333,14 +440,55 @@ export function sanitizeCatalogItem(raw: unknown, remoteLibraryId: number): Clea
   };
 }
 
-/** Replaces a library's catalogue: upsert by ref, drop refs no longer offered. */
+/**
+ * Gives every item a `cachePath` no other item in the catalogue has.
+ *
+ * A sharer's `relPath` is relative to *each* shared folder, so two folders
+ * with the same layout — or a playlist spanning them — offer the same path
+ * twice, and sanitizing (`:` → `_`, a case-insensitive disk) folds more
+ * together. Two rows on one file would both read "kept offline" when one is,
+ * and evicting either would delete the other's copy. The first ref (sorted, so
+ * a refresh picks the same one) keeps the plain path; the rest get the head of
+ * their ref before the extension.
+ */
+export function disambiguateCachePaths(items: CleanCatalogItem[]): void {
+  const taken = new Set<string>();
+  const fold = (p: string) => p.normalize("NFC").toLowerCase();
+  for (const item of [...items].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))) {
+    if (taken.has(fold(item.cachePath))) {
+      const ext = path.extname(item.cachePath);
+      const stem = item.cachePath.slice(0, item.cachePath.length - ext.length);
+      for (let n = 8; n <= item.ref.length; n += 4) {
+        item.cachePath = `${stem} [${item.ref.slice(0, n)}]${ext}`;
+        if (!taken.has(fold(item.cachePath))) break;
+      }
+    }
+    taken.add(fold(item.cachePath));
+  }
+}
+
+/**
+ * Replaces a library's catalogue: upsert by ref, drop refs no longer offered.
+ *
+ * Returns the cache paths the old catalogue pointed at and the new one does
+ * not — a track that left the share, or whose path moved. A copy kept at one
+ * of those is no longer reachable from any row, so the caller removes it
+ * (`removeStrandedCopies`); nothing else ever could.
+ */
 export function replaceCatalog(
   db: Database.Database,
   remoteLibraryId: number,
   items: CleanCatalogItem[],
   totals: { trackCount: number; totalBytes: number },
   now = Date.now()
-): void {
+): string[] {
+  disambiguateCachePaths(items);
+  const before = (
+    db.prepare("SELECT cache_path FROM remote_tracks WHERE remote_library_id = ?").all(remoteLibraryId) as {
+      cache_path: string;
+    }[]
+  ).map((r) => r.cache_path);
+  const after = new Set(items.map((i) => i.cachePath));
   const upsert = db.prepare(
     `INSERT INTO remote_tracks
        (remote_library_id, ref, title, artist, album, album_artist, genre, track_number,
@@ -376,6 +524,7 @@ export function replaceCatalog(
         WHERE id = ?`
     ).run(totals.trackCount, totals.totalBytes, now, remoteLibraryId);
   })();
+  return [...new Set(before)].filter((p) => !after.has(p));
 }
 
 export interface RemoteTrack {
@@ -457,8 +606,12 @@ export interface RemoteTrackRow {
   remote_library_id: number;
   ref: string;
   file_size: number | null;
+  hash: string | null;
+  content_type: RemoteContentType;
   cache_path: string;
 }
+
+const TRACK_ROW_COLUMNS = "id, remote_library_id, ref, file_size, hash, content_type, cache_path";
 
 export function remoteTrackRows(
   db: Database.Database,
@@ -472,7 +625,7 @@ export function remoteTrackRows(
     out.push(
       ...(db
         .prepare(
-          `SELECT id, remote_library_id, ref, file_size, cache_path FROM remote_tracks
+          `SELECT ${TRACK_ROW_COLUMNS} FROM remote_tracks
             WHERE remote_library_id = ? AND id IN (${part.map(() => "?").join(",")})`
         )
         .all(remoteLibraryId, ...part) as RemoteTrackRow[])
@@ -484,7 +637,7 @@ export function remoteTrackRows(
 export function remoteTrackById(db: Database.Database, id: number): RemoteTrackRow | null {
   return (
     (db
-      .prepare("SELECT id, remote_library_id, ref, file_size, cache_path FROM remote_tracks WHERE id = ?")
+      .prepare(`SELECT ${TRACK_ROW_COLUMNS} FROM remote_tracks WHERE id = ?`)
       .get(id) as RemoteTrackRow | undefined) ?? null
   );
 }

@@ -31,6 +31,17 @@ import {
 import { backfillTagFields, isTagFieldsBackfillDone } from "./tag-fields-backfill";
 import { overwriteRatingsFromTags } from "./rating-tag-overwrite";
 import { escapeLike } from "../utils/sql-like";
+
+/**
+ * `LIKE` pattern for "every path inside this folder". The separator is the
+ * point: without it `/music/1` also matched `/music/10/…`, and a scan of one
+ * folder deleted its sibling's tracks as "no longer on disk" — ratings, play
+ * history and playlist entries with them.
+ */
+export function folderLikePattern(folderKey: string): string {
+  const withSep = folderKey.endsWith(path.sep) ? folderKey : folderKey + path.sep;
+  return escapeLike(withSep) + "%";
+}
 import {
   findDuplicateFileGroups,
   formatDuplicateWarnings,
@@ -431,7 +442,7 @@ export class LibraryScanner {
     }
 
     const existingTrackPaths = this.loadTrackPathsStmt
-      .all(escapeLike(folderKey) + "%") as { path: string }[];
+      .all(folderLikePattern(folderKey)) as { path: string }[];
     const removedTrackPaths = existingTrackPaths
       .map((r) => r.path)
       // Normalize DB rows defensively so pre-migration NFD rows still match
@@ -867,14 +878,14 @@ export class LibraryScanner {
    * scanner's normalized keys even for pre-migration NFD rows.
    */
   private loadZeroDurationPaths(folderKey: string): Set<string> {
-    const pattern = escapeLike(folderKey) + "%";
+    const pattern = folderLikePattern(folderKey);
     const rows = this.loadZeroDurationStmt.all(pattern) as { path: string }[];
     return new Set(rows.map((r) => normalizePath(r.path)));
   }
 
   /** Load path → last_modified (ms) from content_hashes for mtime-based skip. */
   private loadExistingMtimes(folderKey: string): Map<string, number> {
-    const pattern = escapeLike(folderKey) + "%";
+    const pattern = folderLikePattern(folderKey);
     const rows = this.loadMtimesStmt.all(pattern) as {
       file_path: string;
       last_modified: string;

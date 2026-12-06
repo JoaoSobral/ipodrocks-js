@@ -21,10 +21,13 @@ import {
   trackInScope,
 } from "./shares";
 import {
+  bodyDigest,
   getServerKeyPair,
+  HDR_BODY_DIGEST,
   HDR_NONCE,
   HDR_RESPONSE_SIGNATURE,
   keyFingerprint,
+  NO_BODY_DIGEST,
   signResponse,
   verifyRequest,
 } from "./signing";
@@ -140,6 +143,33 @@ function relPathFor(row: CatalogRow, folders: Map<number, string>): string {
 }
 
 /**
+ * Countersigns whatever this response turns out to be. The signature covers
+ * the status and the body digest, and neither is known until a route has
+ * chosen them, so it is attached as the head is written — `res.json`, `end`
+ * and a piped stream all go through `writeHead`.
+ */
+function countersignOnWrite(res: Response, shareId: string, nonce: string): void {
+  const writeHead = res.writeHead as (...args: unknown[]) => Response;
+  res.writeHead = function (this: Response, ...args: unknown[]) {
+    const status = typeof args[0] === "number" ? args[0] : res.statusCode;
+    const digest = String(res.getHeader(HDR_BODY_DIGEST) ?? NO_BODY_DIGEST);
+    res.setHeader(HDR_RESPONSE_SIGNATURE, signResponse(shareId, nonce, status, digest));
+    return writeHead.apply(this, args);
+  } as typeof res.writeHead;
+}
+
+/** A JSON answer to an authenticated peer, with its digest under the signature. */
+function signedJson(res: Response, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.setHeader(HDR_BODY_DIGEST, bodyDigest(text));
+  res.status(status).type("application/json").send(text);
+}
+
+function signedNotFound(res: Response): void {
+  signedJson(res, 404, { error: "Not found" });
+}
+
+/**
  * Verifies the signature and the share's state. Answers the response itself
  * and returns null on any failure.
  */
@@ -161,11 +191,11 @@ function authenticate(req: Request, res: Response): string | null {
     notFound(res);
     return null;
   }
-  // Countersign before any status is chosen, so the revoked and limit answers
-  // carry it too: the recipient trusts nothing from this host without it.
-  res.setHeader(HDR_RESPONSE_SIGNATURE, signResponse(verdict.shareId, req.get(HDR_NONCE)!));
+  // Armed before any status is chosen, so the revoked and limit answers carry
+  // it too: the recipient trusts nothing from this host without it.
+  countersignOnWrite(res, verdict.shareId, req.get(HDR_NONCE)!);
   if (row.revoked_at !== null) {
-    res.status(410).json({ error: "This share has been revoked." });
+    signedJson(res, 410, { error: "This share has been revoked." });
     return null;
   }
   touchShare(verdict.shareId);
@@ -239,7 +269,7 @@ export function createFederationRouter(opts: FederationRouterOptions): express.R
         .get(...part) as { n: number };
       totalBytes += r.n;
     }
-    res.json({
+    signedJson(res, 200, {
       label: row.label,
       allowDownload: row.allow_download === 1,
       trackCount: ids.length,
@@ -282,7 +312,7 @@ export function createFederationRouter(opts: FederationRouterOptions): express.R
       hash: r.file_hash,
       relPath: relPathFor(r, folders),
     }));
-    res.json({
+    signedJson(res, 200, {
       total: all.length,
       offset,
       items,
@@ -297,19 +327,19 @@ export function createFederationRouter(opts: FederationRouterOptions): express.R
     const trackId = trackIdForRef(shareId, ref);
     const db = opts.libraryDb();
     if (trackId === null || !trackInScope(db, shareId, trackId)) {
-      notFound(res);
+      signedNotFound(res);
       return;
     }
     const row = db.prepare("SELECT path FROM tracks WHERE id = ?").get(trackId) as
       | { path: string }
       | undefined;
     if (!row) {
-      notFound(res);
+      signedNotFound(res);
       return;
     }
     const resolved = path.resolve(row.path);
     if (!isServableMediaPath(resolved)) {
-      notFound(res);
+      signedNotFound(res);
       return;
     }
     let stat: fs.Stats;
@@ -317,7 +347,7 @@ export function createFederationRouter(opts: FederationRouterOptions): express.R
       stat = fs.statSync(resolved);
       if (!stat.isFile()) throw new Error("not a file");
     } catch {
-      notFound(res);
+      signedNotFound(res);
       return;
     }
 
@@ -346,13 +376,13 @@ export function createFederationRouter(opts: FederationRouterOptions): express.R
       share.byte_budget_daily !== null &&
       bytesServedToday(shareId) + length > share.byte_budget_daily
     ) {
-      res.status(429).json({ error: "This share's daily transfer limit has been reached." });
+      signedJson(res, 429, { error: "This share's daily transfer limit has been reached." });
       return;
     }
     const active = activeStreams.get(shareId) ?? 0;
     if (active >= share.max_streams) {
       res.setHeader("Retry-After", "5");
-      res.status(429).json({ error: "Too many simultaneous transfers on this share." });
+      signedJson(res, 429, { error: "Too many simultaneous transfers on this share." });
       return;
     }
     activeStreams.set(shareId, active + 1);

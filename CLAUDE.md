@@ -1643,21 +1643,48 @@ and nothing there reaches `/api/invoke`, IPC or Rocksy.
   public key to the share; every later request is signed over method, path
   (`req.originalUrl`), share id, timestamp and nonce (±5 min, nonce consumed
   only *after* the signature verifies). The sharer **countersigns every
-  authenticated answer** over the request's nonce, and the recipient refuses
-  any response without it — that, not TLS, is what stops a re-pointed hostname.
-  One key pair per server, in `server_settings` (the 0600 DB); shares and the
-  recipient's Cloudflare service tokens live in that DB too, never in
-  `ipodrock.db`.
+  authenticated answer** over the request's nonce, **the status and the JSON
+  body's digest** (`countersignOnWrite` attaches it as the head is written,
+  `signedJson` sets the digest), and the recipient refuses any response
+  without it — that, not TLS, is what stops a re-pointed hostname. A
+  signature over the nonce alone let a relay keep the header and rewrite a
+  200 into a 410, and a 410 purges every offline copy. A media body is a
+  stream and is not digested; a download is checked against the catalogue's
+  SHA-256 instead.
+- **A recipient signs with a key per pairing, never the server key**
+  (`generatePairingKey`, stored in `federation_peer_secrets` beside the
+  Cloudflare tokens). The signed string names no sharer, so one key bound at
+  two sharers let either replay a request to the other and read its share.
+  The server key pair in `server_settings` is the *sharer's* countersigning
+  identity only. A row with no pairing key (paired before this) falls back to
+  the server key.
+- **An unsigned answer is classified, never believed.** A tunnel's
+  502/524/530 and the sharer's own flood limiter (mounted before
+  `authenticate()`) carry no signature. `PeerClient` reads 5xx as
+  `unreachable` and 429 as `busy`, so the library goes `offline`; only an
+  unsigned answer of another kind is `unverified`. An unsigned 404 beside a
+  `Date` header more than ~5 minutes out is reported as clock skew.
+- **Pairing stores before it proves.** `/pair` spends the invite, so
+  `addRemoteLibraryFor` inserts the row as soon as it answers and lets the
+  first refresh be the proof; a failure there leaves a library marked with
+  the reason, which ⟳ retries. It also refuses an invite for a library it
+  already has *before* sending it.
 - **Every pre-signature failure is the same 404** — no route, bad signature,
   unknown share, stale clock, replay. A revoked share answers 410, but only to
   its own key. Keep it that way: a distinct answer is an oracle.
 - **Ids, never paths.** A peer sees per-share random refs, never `tracks.id`,
   and relative paths. Scope is re-resolved on **every** request
   (`trackInScope`), so leaving a shared playlist closes a track immediately.
-- **A friend's tracks are never re-shared.** Every scope query excludes the
-  remote caches' folders (`notRemoteCache()` in `shares.ts`), including via a
-  playlist. `COALESCE` is load-bearing: `NULL NOT IN (…)` drops folderless
-  tracks.
+- **A friend's tracks are never re-shared.** Every scope query excludes
+  whatever sits under `remoteCacheBase()` (`notRemoteCache()` in `shares.ts`),
+  including via a playlist. **By path, never by folder id**: a track's
+  `library_folder_id` is whatever folder last scanned it. For the same reason
+  `library:addFolder` refuses anything overlapping the cache
+  (`remoteCacheOverlapError`), and `runLibraryScan()` admits only an existing
+  managed folder, never a subfolder of one.
+- **A share in use cannot be deleted, only revoked** (`deleteShare`): a
+  deleted share answers the anonymous 404, not the signed 410, and the
+  recipient would keep its copies.
 - **The recipient's outbound client is an SSRF surface.** `PeerClient` builds
   every URL from the origin pinned at pairing (never updated; a move is a new
   invite), passes `redirect: "error"` and a per-peer `addressPolicy` to
@@ -1672,26 +1699,40 @@ and nothing there reaches `/api/invoke`, IPC or Rocksy.
   catalogue path, whose extension `cleanRelPath()` already required to be audio.
   Its token is the media token minted for `remote:<id>`, which `/api/media`
   can never honour.
-- **Kept-offline tracks are ordinary tracks** in a managed library folder
-  (`<userData>/remote-cache/<id>`, `remote_libraries.cache_folder_id`), so
-  sync, shadows, ratings and the matcher need no remote-awareness. Cached rows
-  are matched by `tracks.path = remote_tracks.cache_path` — no FK into
-  `tracks`, so nothing to add to `deleteRemovedTracks()` — which is why the
-  cache base is realpath'd and catalogue paths NFC'd. `runLibraryScan()` admits
-  that folder (realpath'd, strictly inside the base) despite the path
-  allowlist; `library:removeFolder` refuses it. Revocation or "downloads off"
-  purges it through `removeLibraryFolder()`.
+- **Kept-offline tracks are ordinary tracks** in managed library folders, one
+  per content type (`<userData>/remote-cache/<id>/<music|podcast|audiobook>`),
+  so sync, shadows, ratings and the matcher need no remote-awareness. "Managed"
+  is a fact about the path (`parseManagedCacheFolder`, `managedCacheFolders`);
+  there is no folder-id column. Cached rows are matched by `tracks.path =
+  remote_tracks.cache_path` — no FK into `tracks`, so nothing to add to
+  `deleteRemovedTracks()` — which is why the cache base is realpath'd and
+  NFC'd. `library:removeFolder` and Rocksy's `library_remove_folder` refuse a
+  managed folder (`managedFolderOwner`). Revocation or "downloads off" purges
+  through `removeLibraryFolder()`, then does what `library:removeFolder` does
+  after it: shadow transcodes and playlists (`CacheHooks.afterTracksRemoved`).
+- **One writer per library** (`withLibraryLock` in `cache.ts`): keep, evict,
+  the stranded-copy sweep and the purge queue behind each other, and the
+  purge cancels a running keep first. A fatal answer is handled *after* the
+  lock is released, because a revocation purges.
+- **A `cache_path` is unique per library** (`disambiguateCachePaths`): a
+  sharer's `relPath` is relative to each shared folder, so two folders offer
+  the same path. `replaceCatalog()` returns the paths no row points at any
+  more and `removeStrandedCopies()` deletes them — nothing else could.
 - **Downloads trust bytes, not words**: chunked `Range` (32 MiB, under
-  Cloudflare's ~100 s cut), `downloadWatchdog`, a byte ceiling per chunk,
-  size checked against the catalogue, `sniffAudioFile` before the rename.
+  Cloudflare's ~100 s cut), `downloadWatchdog`, a byte ceiling of **what was
+  asked for** (a declared `Content-Range` or length never raises it), size
+  and SHA-256 checked against the catalogue, `sniffAudioFile` before the
+  rename. Only `revoked`/`rejected`/`unverified` end a batch and change the
+  library's status; one track's own failure is a `TrackError`. `busy` is
+  retried with the peer's `Retry-After`, bounded.
 - **"Allow offline copies" is advisory** — streaming is the same bytes. The
   enforced limits are the daily byte budget and concurrent-stream cap.
 
 Owner-only: `share:*`, `remote:add`, `remote:remove` and their Rocksy twins
 (gates inside the shared `…For(ctx)` functions). Pinned in
 `regressions/federation-sharer`, `peer-client-ssrf`,
-`remote-library-recipient`, and e2e `web-library-share` and
-`web-remote-library` (two real daemons). Not done: a per-share bandwidth
+`remote-library-recipient`, `remote-library-pairing`, and e2e
+`web-library-share` and `web-remote-library` (two real daemons). Not done: a per-share bandwidth
 throttle; sync rules cannot select remote albums directly — keep them offline
 first.
 
@@ -1941,6 +1982,11 @@ e2e `lossless-check` / `web-lossless-check`.
 **As of 2.3.0-beta the list is: `playback_logs`, `playback_stats`, `device_runtime_stats`, `runtime_play_deltas`, `device_track_ratings`, `rating_conflicts`, `rating_events`, `shadow_tracks`, `content_hashes`, `playlist_items`.** The three rating tables were being orphaned on every removed track until 2.3.0-beta — they declare `ON DELETE CASCADE`, which is exactly why nobody noticed. `src/__tests__/regressions/runtime-stats-orphan.test.ts` pins the whole set across `deleteRemovedTracks()`, `LibraryCore.deleteTrack()` and `removeLibraryFolder()`.
 
 **Deleting the row is not always enough.** `shadow_tracks.shadow_path` is the only record of where a transcode lives on disk, so it must be *captured before* the row is deleted — `deleteRemovedTracks()` returns it as `removedShadowPaths` and the scan hands it to `ShadowLibraryManager.deleteOrphanedShadowFiles()`. Deleting the row first is what let renamed album folders leave their old transcodes behind forever. Any dependent table that points at a file on disk needs the same treatment.
+
+**A "tracks in this folder" query ends its prefix with the path separator**
+(`folderLikePattern()`). Without it a scan of `/lib/1` matched `/lib/10/…` and
+deleted that folder's tracks as removed; pinned in
+`regressions/scan-folder-prefix.test.ts`.
 
 This has already caused three shipped bugs — orphaned `codec_configurations` (issue #105), orphaned `playlist_items` (playlists holding deleted songs), and orphaned shadow transcodes (shadow libraries accumulating a copy of every renamed album). **When adding a table that references `tracks(id)`, add its delete to `deleteRemovedTracks()` too**, and cover it with a regression test that deletes with FKs off (see `src/__tests__/regressions/playlist-reconcile.test.ts`).
 

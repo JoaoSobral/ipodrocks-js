@@ -510,8 +510,6 @@ CREATE TABLE IF NOT EXISTS remote_libraries (
     last_error TEXT,
     track_count INTEGER NOT NULL DEFAULT 0,
     total_bytes INTEGER NOT NULL DEFAULT 0,
-    -- The managed library_folders row holding cached copies, once one exists.
-    cache_folder_id INTEGER,
     last_synced_at INTEGER,
     created_at INTEGER NOT NULL,
     UNIQUE(peer_origin, share_id)
@@ -536,8 +534,9 @@ CREATE TABLE IF NOT EXISTS remote_tracks (
     codec TEXT,
     hash TEXT,
     rel_path TEXT NOT NULL,
-    -- Absolute, server-derived: the cache root joined with the sanitized
-    -- rel_path. Where a "Keep offline" copy lands.
+    -- Absolute, server-derived: the cache root, the content type, then the
+    -- sanitized rel_path. Where a "Keep offline" copy lands. Unique per
+    -- library by construction (replaceCatalog disambiguates collisions).
     cache_path TEXT NOT NULL,
     UNIQUE(remote_library_id, ref)
 );

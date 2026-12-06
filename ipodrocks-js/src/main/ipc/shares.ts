@@ -79,6 +79,15 @@ export function revokeShareFor(
   return result;
 }
 
+export function deleteShareFor(
+  ctx: { sessionId?: string },
+  id: unknown
+): { ok: true } | { error: string } {
+  const denied = denyIfNotOwner(ctx.sessionId);
+  if (denied) return denied;
+  return deleteShare(id);
+}
+
 export function listSharesFor(
   ctx: { sessionId?: string }
 ): { shares: LibraryShare[] } | { error: string } {
@@ -117,10 +126,6 @@ export function registerShareHandlers(): void {
 
   bridgeHandle(
     "share:delete",
-    safe("share:delete", async (event: HandlerContext, id: unknown) => {
-      const denied = denyIfNotOwner(event.sessionId);
-      if (denied) return denied;
-      return deleteShare(id);
-    })
+    safe("share:delete", async (event: HandlerContext, id: unknown) => deleteShareFor(event, id))
   );
 }

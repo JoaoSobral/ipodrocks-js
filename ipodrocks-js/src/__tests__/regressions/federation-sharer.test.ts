@@ -283,9 +283,60 @@ describe("request signatures", () => {
     const res = await fetch(`${base}/api/federation/info`, { headers });
     const sharerKey = signing.parsePeerPublicKey(sharerPublicKey)!;
     const sig = res.headers.get(signing.HDR_RESPONSE_SIGNATURE);
-    expect(signing.verifyResponse(sharerKey, shareId, headers[signing.HDR_NONCE], sig)).toBe(true);
+    const digest = res.headers.get(signing.HDR_BODY_DIGEST)!;
+    const nonce = headers[signing.HDR_NONCE];
+    expect(signing.verifyResponse(sharerKey, shareId, nonce, 200, digest, sig)).toBe(true);
     // Bound to the request's nonce: it does not verify for any other request.
-    expect(signing.verifyResponse(sharerKey, shareId, "another-nonce", sig)).toBe(false);
+    expect(signing.verifyResponse(sharerKey, shareId, "another-nonce", 200, digest, sig)).toBe(false);
+  });
+
+  it("signs the status and the body, so a relay cannot rewrite either", async () => {
+    const { shareId, sharerPublicKey } = await paired();
+    const sharerKey = signing.parsePeerPublicKey(sharerPublicKey)!;
+    const headers = signing.signRequest("GET", "/api/federation/info", shareId, Date.now(), peer);
+    const res = await fetch(`${base}/api/federation/info`, { headers });
+    const sig = res.headers.get(signing.HDR_RESPONSE_SIGNATURE);
+    const digest = res.headers.get(signing.HDR_BODY_DIGEST)!;
+    const nonce = headers[signing.HDR_NONCE];
+    // The digest under the signature is of the bytes actually sent.
+    expect(digest).toBe(signing.bodyDigest(Buffer.from(await res.arrayBuffer())));
+    // The same header on a "410" — a forged revocation — does not verify, and
+    // neither does it beside a different body.
+    expect(signing.verifyResponse(sharerKey, shareId, nonce, 410, digest, sig)).toBe(false);
+    expect(signing.verifyResponse(sharerKey, shareId, nonce, 200, signing.bodyDigest("{}"), sig)).toBe(false);
+
+    // A streamed media answer signs its status too (206 here), with no digest.
+    const cat = await catalog(shareId);
+    const mediaPath = `/api/federation/media/${cat.items[0].ref}`;
+    const mh = signing.signRequest("GET", mediaPath, shareId, Date.now(), peer);
+    const media = await fetch(`${base}${mediaPath}`, { headers: { ...mh, range: "bytes=0-9" } });
+    expect(media.status).toBe(206);
+    const msig = media.headers.get(signing.HDR_RESPONSE_SIGNATURE);
+    expect(signing.verifyResponse(sharerKey, shareId, mh[signing.HDR_NONCE], 206, signing.NO_BODY_DIGEST, msig)).toBe(true);
+    expect(signing.verifyResponse(sharerKey, shareId, mh[signing.HDR_NONCE], 200, signing.NO_BODY_DIGEST, msig)).toBe(false);
+  });
+
+  it("a key bound at one sharer signs nothing another sharer accepts", async () => {
+    // Two shares stand in for two sharers. The recipient pairs with each using
+    // a key of its own (`generatePairingKey`), so a request signed for one —
+    // captured by that sharer and replayed at the other — is the anonymous 404.
+    const { shareId: first } = await paired();
+    const other = signing.generatePairingKey();
+    expect(other.publicKey).not.toBe(peer.publicKey);
+    const created = shares.createShare({ label: "Second", folderIds: [ids.folderIn] });
+    if ("error" in created) throw new Error(created.error);
+    const pairRes = await fetch(`${base}/api/federation/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ shareId: created.share.id, code: created.inviteCode, publicKey: other.publicKey }),
+    });
+    expect(pairRes.status).toBe(200);
+    const otherPair = signing.pairingKeyPair(other.publicKey, other.privateKey);
+    const forSecond = signing.signRequest("GET", "/api/federation/info", created.share.id, Date.now(), otherPair);
+    expect((await fetch(`${base}/api/federation/info`, { headers: forSecond })).status).toBe(200);
+    // The second pairing's key, aimed at the first share.
+    const replayed = signing.signRequest("GET", "/api/federation/info", first, Date.now(), otherPair);
+    expect((await fetch(`${base}/api/federation/info`, { headers: replayed })).status).toBe(404);
   });
 });
 
@@ -395,6 +446,16 @@ describe("managing shares is owner-only", () => {
       error: expect.stringMatching(/owner/i),
     });
     expect(ipc.revokeShareFor(ctx, "anything")).toEqual({ error: expect.stringMatching(/owner/i) });
+    expect(ipc.deleteShareFor(ctx, "anything")).toEqual({ error: expect.stringMatching(/owner/i) });
+  });
+
+  it("will not delete a share a server still holds until it is revoked", async () => {
+    const { shareId } = await paired();
+    // Deleted outright, the recipient would get the anonymous 404 instead of
+    // the signed 410 and keep its offline copies.
+    expect(shares.deleteShare(shareId)).toEqual({ error: expect.stringMatching(/revoke it first/i) });
+    expect(shares.revokeShare(shareId)).toEqual({ ok: true });
+    expect(shares.deleteShare(shareId)).toEqual({ ok: true });
   });
 
   it("refuses a guest calling Rocksy's tools directly, as assistant:confirmAction would", async () => {
@@ -411,6 +472,7 @@ describe("managing shares is owner-only", () => {
       ["share_list", {}],
       ["share_create", { label: "x", folder_ids: [ids.folderIn] }],
       ["share_revoke", { share_id: "anything" }],
+      ["share_delete", { share_id: "anything" }],
       ["remote_library_add", { invite_link: "https://peer.example/#share=" + "a".repeat(16) + "." + "b".repeat(32) }],
       ["remote_library_remove", { library_id: 1 }],
     ];

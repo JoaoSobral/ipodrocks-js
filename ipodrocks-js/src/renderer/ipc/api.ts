@@ -1692,6 +1692,18 @@ export interface RemoteLibrary {
   sharerFingerprint: string;
   lastSyncedAt: number | null;
   createdAt: number;
+  /** The "Keep offline" batch downloading right now, if any. */
+  offlineJob?: { total: number; done: number; failed: number } | null;
+}
+
+export interface KeepOfflineResult {
+  downloaded: number;
+  failed: number;
+  errors: string[];
+  /** Stopped early by Cancel, or by the library being removed. */
+  cancelled?: boolean;
+  /** Not an error, e.g. "the next scan will pick the files up". */
+  note?: string;
 }
 
 export interface RemoteTrack {
@@ -1723,8 +1735,10 @@ export async function addRemoteLibrary(input: {
   lan: boolean;
   cfClientId?: string;
   cfClientSecret?: string;
-}): Promise<{ library: RemoteLibrary } | Denied> {
-  return window.api.invoke("remote:add", input) as Promise<{ library: RemoteLibrary } | Denied>;
+}): Promise<{ library: RemoteLibrary; warning?: string } | Denied> {
+  return window.api.invoke("remote:add", input) as Promise<
+    { library: RemoteLibrary; warning?: string } | Denied
+  >;
 }
 
 export async function removeRemoteLibrary(id: number): Promise<{ ok: true } | Denied> {
@@ -1749,10 +1763,13 @@ export async function listRemoteTracks(
 export async function keepRemoteOffline(
   id: number,
   trackIds: number[]
-): Promise<{ downloaded: number; failed: number; errors: string[] } | Denied> {
-  return window.api.invoke("remote:keepOffline", id, trackIds) as Promise<
-    { downloaded: number; failed: number; errors: string[] } | Denied
-  >;
+): Promise<KeepOfflineResult | Denied> {
+  return window.api.invoke("remote:keepOffline", id, trackIds) as Promise<KeepOfflineResult | Denied>;
+}
+
+/** Stops the keep-offline download running for one remote library. */
+export async function cancelRemoteKeep(id: number): Promise<{ cancelled: boolean } | Denied> {
+  return window.api.invoke("remote:cancelKeep", id) as Promise<{ cancelled: boolean } | Denied>;
 }
 
 export async function evictRemoteOffline(

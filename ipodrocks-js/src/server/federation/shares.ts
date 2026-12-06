@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import type Database from "better-sqlite3";
 import { getServerDb } from "../db";
 import { keyFingerprint, parsePeerPublicKey } from "./signing";
+import { remoteCacheLikePattern } from "../../main/remote-library/store";
 
 /**
  * Library shares — the sharer's side of federation.
@@ -261,8 +262,18 @@ export function revokeShare(id: unknown, now = Date.now()): { ok: true } | { err
   return { ok: true };
 }
 
+/**
+ * Forgets a share. Refused while a server still holds it: a deleted share
+ * answers that server the anonymous 404, not the signed 410, so it could not
+ * tell "revoked" from "unreachable" and would keep its offline copies. Revoke
+ * first; the row can go once that has been said.
+ */
 export function deleteShare(id: unknown): { ok: true } | { error: string } {
   if (typeof id !== "string") return { error: "Share not found." };
+  const row = getRow(id);
+  if (row?.peer_public_key && row.revoked_at === null) {
+    return { error: "This share is in use. Revoke it first, then delete it." };
+  }
   const res = getServerDb().prepare("DELETE FROM federation_shares WHERE id = ?").run(id);
   return res.changes > 0 ? { ok: true } : { error: "Share not found." };
 }
@@ -329,12 +340,16 @@ export function touchShare(shareId: string, now = Date.now()): void {
 
 /**
  * A friend's tracks kept offline here are theirs, not ours to pass on: every
- * scope query excludes the remote libraries' managed cache folders, whether a
- * share names one directly or reaches its tracks through a playlist.
+ * scope query excludes whatever sits under the remote cache, whether a share
+ * names a folder there directly or reaches its tracks through a playlist.
+ *
+ * By **path**, not by folder id. A track's `library_folder_id` is whatever
+ * folder last scanned it, so a second library folder over the same files
+ * moved them out from under an id-based exclusion; where a file *is* cannot
+ * be re-pointed. The pattern is bound as a parameter (`remoteCacheLikePattern`).
  */
-function notRemoteCache(column: string): string {
-  // COALESCE: `NULL NOT IN (…)` is NULL, which would drop a folderless track.
-  return `COALESCE(${column}, 0) NOT IN (SELECT cache_folder_id FROM remote_libraries WHERE cache_folder_id IS NOT NULL)`;
+function notRemoteCache(pathColumn: string): string {
+  return `${pathColumn} NOT LIKE ? ESCAPE '\\'`;
 }
 
 /**
@@ -343,6 +358,7 @@ function notRemoteCache(column: string): string {
  */
 export function resolveScopeTrackIds(libraryDb: Database.Database, shareId: string): Set<number> {
   const scope = scopeOf(shareId);
+  const cachePattern = remoteCacheLikePattern();
   const ids = new Set<number>();
   const chunk = <T,>(arr: T[], n: number): T[][] =>
     arr.length === 0 ? [] : Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
@@ -350,9 +366,9 @@ export function resolveScopeTrackIds(libraryDb: Database.Database, shareId: stri
     const rows = libraryDb
       .prepare(
         `SELECT id FROM tracks WHERE library_folder_id IN (${part.map(() => "?").join(",")})
-            AND ${notRemoteCache("library_folder_id")}`
+            AND ${notRemoteCache("path")}`
       )
-      .all(...part) as { id: number }[];
+      .all(...part, cachePattern) as { id: number }[];
     for (const r of rows) ids.add(r.id);
   }
   for (const part of chunk(scope.playlistIds, 500)) {
@@ -361,9 +377,9 @@ export function resolveScopeTrackIds(libraryDb: Database.Database, shareId: stri
         `SELECT DISTINCT pi.track_id AS id FROM playlist_items pi
            JOIN tracks t ON t.id = pi.track_id
           WHERE pi.playlist_id IN (${part.map(() => "?").join(",")})
-            AND ${notRemoteCache("t.library_folder_id")}`
+            AND ${notRemoteCache("t.path")}`
       )
-      .all(...part) as { id: number }[];
+      .all(...part, cachePattern) as { id: number }[];
     for (const r of rows) ids.add(r.id);
   }
   return ids;
@@ -371,7 +387,11 @@ export function resolveScopeTrackIds(libraryDb: Database.Database, shareId: stri
 
 /** Is this one track inside the share right now? The per-request check. */
 export function trackInScope(libraryDb: Database.Database, shareId: string, trackId: number): boolean {
-  if (!libraryDb.prepare(`SELECT 1 FROM tracks WHERE id = ? AND ${notRemoteCache("library_folder_id")}`).get(trackId)) {
+  if (
+    !libraryDb
+      .prepare(`SELECT 1 FROM tracks WHERE id = ? AND ${notRemoteCache("path")}`)
+      .get(trackId, remoteCacheLikePattern())
+  ) {
     return false;
   }
   const scope = scopeOf(shareId);

@@ -2,13 +2,20 @@ import type * as crypto from "crypto";
 import { safeFetch, BlockedUrlError } from "../utils/safe-fetch";
 import { readBodyCapped } from "../utils/capped-stream";
 import {
+  bodyDigest,
+  generatePairingKey,
   getServerKeyPair,
+  HDR_BODY_DIGEST,
   HDR_NONCE,
   HDR_RESPONSE_SIGNATURE,
   keyFingerprint,
+  NO_BODY_DIGEST,
+  pairingKeyPair,
   parsePeerPublicKey,
+  SIGNATURE_MAX_SKEW_MS,
   signRequest,
   verifyResponse,
+  type ServerKeyPair,
 } from "../../server/federation/signing";
 import { peerAddressPolicy } from "./peer-policy";
 
@@ -29,9 +36,18 @@ import { peerAddressPolicy } from "./peer-policy";
  *   `IPODROCKS_ALLOW_PRIVATE_FETCH`, and `safeFetch` connects to exactly the
  *   address it checked.
  * - **Every response is countersigned** by the sharer's key from pairing
- *   (`signResponse`), over this request's own nonce. A host that answers
- *   without it — DNS re-pointed, a tunnel hijacked, a valid certificate for
- *   somebody else's box — is refused even though TLS succeeded.
+ *   (`signResponse`), over this request's own nonce, the status and — for
+ *   JSON — the body digest. A host that answers without it — DNS re-pointed,
+ *   a tunnel hijacked, a valid certificate for somebody else's box — is
+ *   refused even though TLS succeeded, and a relay cannot turn a 200 into a
+ *   revocation.
+ * - **An unsigned answer is classified, never believed.** A tunnel's 502/524,
+ *   or the sharer's flood limiter (which runs before authentication), carry
+ *   no signature because the sharer never saw the request. They mean "not
+ *   now", not "impostor": nothing from them is used, and the library goes
+ *   offline rather than to "needs attention".
+ * - **Each pairing signs with its own key** (`generatePairingKey`), so a
+ *   signature captured by one sharer verifies at no other.
  * - **Bodies are capped** before anything parses them.
  */
 
@@ -42,11 +58,35 @@ const REQUEST_IDLE_MS = 30_000;
 export class PeerError extends Error {
   constructor(
     message: string,
-    readonly kind: "revoked" | "rejected" | "unverified" | "busy" | "unreachable" | "invalid"
+    readonly kind: "revoked" | "rejected" | "unverified" | "busy" | "unreachable" | "invalid",
+    /** How long the peer asked us to wait, when it said. Already bounded. */
+    readonly retryAfterMs?: number
   ) {
     super(message);
     this.name = "PeerError";
   }
+}
+
+const MAX_RETRY_AFTER_MS = 60_000;
+
+/** `Retry-After` in seconds only, bounded: a peer does not get to park us. */
+function retryAfterMs(res: Response): number | undefined {
+  const raw = res.headers.get("retry-after");
+  if (!raw || !/^\d{1,6}$/.test(raw.trim())) return undefined;
+  return Math.min(MAX_RETRY_AFTER_MS, Number(raw.trim()) * 1000);
+}
+
+/**
+ * Minutes the peer's clock sits from ours, when that is far enough to explain
+ * a refused signature. The `Date` header is unauthenticated, so this only ever
+ * words an error message — it decides nothing.
+ */
+function clockSkewMinutes(res: Response, now = Date.now()): number | null {
+  const raw = res.headers.get("date");
+  const theirs = raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(theirs)) return null;
+  const diff = Math.abs(now - theirs);
+  return diff > SIGNATURE_MAX_SKEW_MS - 30_000 ? Math.round(diff / 60_000) : null;
 }
 
 export interface ParsedInvite {
@@ -99,6 +139,11 @@ export interface PeerTarget {
   sharerPublicKey: string;
   lan: boolean;
   cf?: CfAccessCredentials | null;
+  /**
+   * This pairing's own key pair (base64url DER). Absent only on a library
+   * paired before pairing keys existed, which signs with the server key.
+   */
+  pairingKey?: { publicKey: string; privateKey: string } | null;
 }
 
 function baseInit(lan: boolean, signal?: AbortSignal) {
@@ -128,11 +173,19 @@ function wrapFetchError(err: unknown, origin: string): PeerError {
 
 export class PeerClient {
   private readonly sharerKey: crypto.KeyObject;
+  private readonly signingKey: ServerKeyPair;
 
   constructor(readonly target: PeerTarget) {
     const key = parsePeerPublicKey(target.sharerPublicKey);
     if (!key) throw new PeerError("The stored key for this peer is unreadable.", "invalid");
     this.sharerKey = key;
+    try {
+      this.signingKey = target.pairingKey
+        ? pairingKeyPair(target.pairingKey.publicKey, target.pairingKey.privateKey)
+        : getServerKeyPair();
+    } catch {
+      throw new PeerError("This server's key for this peer is unreadable.", "invalid");
+    }
   }
 
   get fingerprint(): string {
@@ -155,7 +208,7 @@ export class PeerClient {
     if (url.origin !== this.target.origin) {
       throw new PeerError("Refusing a request to a host other than the paired one.", "invalid");
     }
-    const signed = signRequest(method, pathWithQuery, this.target.shareId);
+    const signed = signRequest(method, pathWithQuery, this.target.shareId, Date.now(), this.signingKey);
     let res: Response;
     try {
       res = await safeFetch(url.toString(), {
@@ -175,11 +228,32 @@ export class PeerClient {
       this.sharerKey,
       this.target.shareId,
       signed[HDR_NONCE],
+      res.status,
+      res.headers.get(HDR_BODY_DIGEST) ?? NO_BODY_DIGEST,
       res.headers.get(HDR_RESPONSE_SIGNATURE)
     );
     if (!countersigned) {
       await res.body?.cancel().catch(() => undefined);
+      // Nothing below is believed — the body is already discarded. The status
+      // only picks which "nothing was used" this is, so that a tunnel's 502 or
+      // a flood limit reads as "not now" instead of as an impostor.
+      if (res.status === 429) {
+        throw new PeerError("The sharing server is busy. Try again later.", "busy", retryAfterMs(res));
+      }
+      if (res.status >= 500) {
+        throw new PeerError(
+          `${this.target.origin} answered ${res.status}: the server, or the tunnel in front of it, is not available right now.`,
+          "unreachable"
+        );
+      }
       if (res.status === 404) {
+        const skew = clockSkewMinutes(res);
+        if (skew !== null) {
+          throw new PeerError(
+            `This server's clock and ${this.target.origin}'s differ by about ${skew} minute(s), and signed requests are refused beyond 5. Check the date and time on both machines.`,
+            "unreachable"
+          );
+        }
         throw new PeerError(
           "The sharing server no longer recognises this server (or something else is answering at its address).",
           "rejected"
@@ -195,6 +269,7 @@ export class PeerClient {
       throw new PeerError("The owner of this library has stopped sharing it.", "revoked");
     }
     if (res.status === 429) {
+      const wait = retryAfterMs(res);
       const body = await readBodyCapped(res.body, 4096, "truncate").catch(() => Buffer.alloc(0));
       let msg = "The sharing server is busy. Try again later.";
       try {
@@ -203,7 +278,7 @@ export class PeerClient {
       } catch {
         /* keep the default */
       }
-      throw new PeerError(msg, "busy");
+      throw new PeerError(msg, "busy", wait);
     }
     return res;
   }
@@ -215,6 +290,15 @@ export class PeerClient {
       throw new PeerError(`The sharing server answered ${res.status}.`, "unreachable");
     }
     const body = await readBodyCapped(res.body, JSON_BODY_MAX);
+    // The countersignature covered this header; the bytes have to match it, or
+    // the body was swapped under a genuine signature.
+    const digest = res.headers.get(HDR_BODY_DIGEST);
+    if (!digest || digest === NO_BODY_DIGEST || digest !== bodyDigest(body)) {
+      throw new PeerError(
+        `${this.target.origin} sent an answer that does not match its signature. Nothing from it was used.`,
+        "unverified"
+      );
+    }
     try {
       return JSON.parse(body.toString("utf-8")) as T;
     } catch {
@@ -231,8 +315,15 @@ export interface PairResult {
 }
 
 /**
- * Redeems an invite: sends our public key, pins the sharer's, then proves the
- * pinning with one signed `/info` round trip before anything is stored.
+ * Redeems an invite: makes a key pair for this pairing, sends its public half
+ * and pins the sharer's key.
+ *
+ * It deliberately does **not** go on to prove the pinning with a signed
+ * request. The invite is single-use and is spent the moment `/pair` answers,
+ * so a failure after that point — a clock five minutes out, a tunnel blip —
+ * must not lose the pairing: the caller stores it first and the first refresh
+ * is the proof. A key that cannot countersign leaves a library in `error`
+ * that nothing was ever read from.
  */
 export async function pairWithInvite(
   link: unknown,
@@ -241,6 +332,7 @@ export async function pairWithInvite(
   const invite = parseInvite(link, opts.lan);
   if ("error" in invite) throw new PeerError(invite.error, "invalid");
   const url = new URL("/api/federation/pair", invite.origin);
+  const pairingKey = generatePairingKey();
   let res: Response;
   try {
     res = await safeFetch(url.toString(), {
@@ -250,7 +342,7 @@ export async function pairWithInvite(
       body: JSON.stringify({
         shareId: invite.shareId,
         code: invite.code,
-        publicKey: getServerKeyPair().publicKey,
+        publicKey: pairingKey.publicKey,
         peerName: opts.peerName,
       }),
     });
@@ -260,6 +352,13 @@ export async function pairWithInvite(
   if (res.status === 429) {
     await res.body?.cancel().catch(() => undefined);
     throw new PeerError("Too many attempts on this invite. Try again later.", "busy");
+  }
+  if (res.status >= 500) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new PeerError(
+      `${invite.origin} answered ${res.status}: the server, or the tunnel in front of it, is not available right now. The invite has not been used — try again.`,
+      "unreachable"
+    );
   }
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);
@@ -283,14 +382,12 @@ export async function pairWithInvite(
     sharerPublicKey: parsed.sharerPublicKey,
     lan: opts.lan,
     cf: opts.cf ?? null,
+    pairingKey,
   };
-  const client = new PeerClient(target);
-  // Proves the key we just pinned is the one answering signed requests.
-  await client.getJson("/api/federation/info", opts.signal);
   return {
     target,
     label: typeof parsed.label === "string" ? parsed.label : "Shared library",
     allowDownload: parsed.allowDownload !== false,
-    fingerprint: client.fingerprint,
+    fingerprint: keyFingerprint(target.sharerPublicKey),
   };
 }

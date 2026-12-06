@@ -7,13 +7,23 @@
 - **Library sharing (web server only):** share chosen folders and playlists with a friend's own iPodRocks server from **Settings → Remote → Sharing**. You send a single-use invite link, valid for 7 days. Revoke stops it at once.
 - **Remote libraries:** paste a friend's invite link in **Library → Remote libraries** to browse and play their share. **Keep offline** adds tracks to your library so they sync to an iPod.
 - Each share has an **allow offline copies** setting and an optional daily transfer limit.
-- Rocksy can share, revoke, add, refresh, search and remove remote libraries, and keep tracks offline.
+- Rocksy can share, revoke, add, refresh, search and remove remote libraries, keep tracks offline, remove offline copies, stop a download and delete a revoked share.
+- A **Keep offline** download shows its progress and has a **Stop** button. One failed track no longer stops the rest.
+- A remote library is added as soon as the invite is accepted. If its catalogue cannot be fetched yet, press **⟳** later; no new invite is needed.
+- A sharing server that is down, rate-limiting or has a wrong clock shows as **Offline** with the reason, not **Needs attention**.
+- Kept podcasts and audiobooks stay podcasts and audiobooks.
+- An offline copy is deleted when its track leaves the share.
+
+### 🐛 Fixes
+
+- Scanning a library folder no longer removes the tracks of another folder whose path starts with the same characters (`Music` and `Music2`).
 
 ### 🔒 Security
 
 - Servers pair through the invite, then sign every request with Ed25519 keys and countersign every response. A share never creates an account.
 - The recipient pins the peer's address and follows no redirects. It never reaches loopback, link-local or cloud-metadata addresses, and reaches private addresses only for a peer you mark as LAN or tailnet.
 - Tracks you keep offline from someone else's share are never re-shared.
+- A share in use must be revoked before it can be deleted.
 
 ## [3.2.3] — 2026-10
 
