@@ -30,7 +30,7 @@ function names(entries: ShadowFileEntry[]): string[] {
 
 describe("isAudioFile", () => {
   it("recognises the shadow codecs", () => {
-    for (const ext of [".mpc", ".mp3", ".opus", ".m4a", ".flac", ".ogg"]) {
+    for (const ext of [".mpc", ".mp3", ".opus", ".m4a", ".m4b", ".flac", ".ogg"]) {
       expect(isAudioFile(`/x/track${ext}`)).toBe(true);
     }
   });

@@ -35,7 +35,7 @@ No background refresh — switch away and back to reload.
 ### Library
 Manages music catalog: folders, scans, shadow libraries, track list.
 
-Add Folder — adds a root folder for music, podcasts, or audiobooks. Scans recursively for MP3, FLAC, AAC, M4A, OGG, Opus, WAV, AIFF.
+Add Folder — adds a root folder for music, podcasts, or audiobooks. Scans recursively for MP3, FLAC, AAC, M4A, M4B, OGG, Opus, WAV, AIFF.
 Scan Library — re-scans all folders. Uses content hashes to skip unchanged files.
 Clear scan cache — forces a full re-scan next time (use when tags changed outside iPodRocks).
 Scan library at startup — Settings → Library, OFF by default. On: every folder is scanned when the app opens (a web server scans when it starts). Off: the owner is asked "You haven't scanned your library since …, scan it now?" once 10 days pass without a scan (dialog on desktop, notification in a browser; No asks again in 10 days). Rocksy tool: library_set_scan_on_startup.

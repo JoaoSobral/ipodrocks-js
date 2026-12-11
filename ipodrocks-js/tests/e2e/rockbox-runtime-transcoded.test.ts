@@ -63,7 +63,7 @@ const DEVICE_NAME = "E2E Transcoded iPod";
  * `.flac` is in here deliberately — a passthrough profile is just another case,
  * not the only one that works.
  */
-const DEVICE_EXTENSIONS = [".mp3", ".m4a", ".ogg", ".opus", ".mpc", ".flac"];
+const DEVICE_EXTENSIONS = [".mp3", ".m4a", ".m4b" ".ogg", ".opus", ".mpc", ".flac"];
 
 function ffmpegAvailable(): boolean {
   try {

@@ -89,7 +89,7 @@ export function AddFolderModal({ open, onClose }: AddFolderModalProps) {
         />
 
         <p className="text-xs text-muted-foreground">
-          Supported formats: MP3, M4A, FLAC, WAV, AIFF, OGG, Opus
+          Supported formats: MP3, M4A,, M4B, FLAC, WAV, AIFF, OGG, Opus
         </p>
 
         {error && (
