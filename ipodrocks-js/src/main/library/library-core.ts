@@ -72,6 +72,7 @@ const CODEC_MAP: Record<string, string> = {
   MPC: "MPC",
   MUSEPACK: "MPC",
   M4A: "AAC",
+  M4B: "AAC",
   "MPEG-4": "AAC",
 };
 

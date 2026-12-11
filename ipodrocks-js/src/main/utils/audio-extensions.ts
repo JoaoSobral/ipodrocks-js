@@ -1,7 +1,7 @@
 import path from "path";
 
 export const AUDIO_EXTENSIONS = new Set([
-  ".mp3", ".m4a", ".flac", ".wav", ".aiff", ".aif",
+  ".mp3", ".m4a", ".m4b" ".flac", ".wav", ".aiff", ".aif",
   ".ogg", ".opus", ".ape", ".mpc", ".mpp",
 ]);
 
