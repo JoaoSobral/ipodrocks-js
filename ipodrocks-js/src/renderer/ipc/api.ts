@@ -252,6 +252,7 @@ export async function createShadowLibrary(
   path: string,
   codecConfigId: number,
   vbrEnabled = false,
+  passthroughLossy = false,
 ): Promise<ShadowLibrary | { error: string }> {
   // The main-process `safe()` wrapper returns failures as data, not a
   // rejection — callers must check for `error` rather than rely on catch.
@@ -260,6 +261,7 @@ export async function createShadowLibrary(
     path,
     codecConfigId,
     vbrEnabled,
+    passthroughLossy,
   }) as Promise<ShadowLibrary | { error: string }>;
 }
 

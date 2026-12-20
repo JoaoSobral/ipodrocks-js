@@ -445,6 +445,9 @@ CREATE TABLE IF NOT EXISTS shadow_libraries (
     codec_config_id INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'building', 'ready', 'error', 'paused')),
     vbr_enabled BOOLEAN NOT NULL DEFAULT 0,
+    -- Copy lossy sources that already fit this library's codec and bitrate
+    -- instead of re-encoding them (issue #162). Fixed at creation.
+    passthrough_lossy INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (codec_config_id) REFERENCES codec_configurations (id)
 );

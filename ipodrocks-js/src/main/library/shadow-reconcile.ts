@@ -216,3 +216,87 @@ export function audioMatchesCodecConfig(
 export function canSkipProbe(target: CodecMatchTarget): boolean {
   return target.codecName.trim().toUpperCase() === "MPC";
 }
+
+// ---------------------------------------------------------------------------
+// Lossy pass-through (issue #162)
+// ---------------------------------------------------------------------------
+
+/**
+ * Headroom over the target bitrate a lossy source may have and still be copied.
+ * A "256 kbps" MP3 measures a little above or below its nominal figure
+ * (container overhead, artwork, VBR averaging), so an exact compare would
+ * re-encode files at the very bitrate the library asks for.
+ */
+export const PASSTHROUGH_BITRATE_HEADROOM = 0.05;
+
+/**
+ * Lossy source codecs this pipeline can name. A source codec outside this set
+ * (lossless, "Unknown", anything new) is never copied through.
+ */
+export const LOSSY_SOURCE_CODECS = new Set(["MP3", "AAC", "OGG", "OPUS", "MPC"]);
+
+/**
+ * Source codecs copied into a shadow of *any* lossy codec, not only their own.
+ * The shadow's codec is what the user's player is known to play; a different
+ * source codec is copied only when every player this app targets plays it too.
+ * MP3 is the one such codec: an Ogg, Opus or Musepack source copied into an AAC
+ * shadow would land on a stock iPod that cannot play it.
+ */
+export const UNIVERSALLY_PLAYABLE_CODECS = new Set(["MP3"]);
+
+/** What a shadow library is, for the pass-through decision. */
+export interface PassThroughTarget {
+  /** `shadow_libraries.passthrough_lossy`. */
+  enabled: boolean;
+  /** `codecs.name` of the library's codec configuration, e.g. "AAC". */
+  codecName: string;
+  /** `codec_configurations.bitrate_value` in kbps; null for quality-based configs. */
+  bitrateKbps: number | null;
+  /** `shadow_libraries.vbr_enabled`. */
+  vbrEnabled: boolean;
+}
+
+/**
+ * Should this source be copied into the shadow library as it is, instead of
+ * being decoded and encoded again?
+ *
+ * Re-encoding a lossy file into another lossy format only loses quality and
+ * spends CPU, so a library opted into this copies a lossy source when all of:
+ *
+ *  1. the library's codec is lossy (a lossless shadow exists to hold lossless
+ *     files, and copying a lossy one into it would defeat the point);
+ *  2. the source codec is lossy, and either the same as the library's or one
+ *     every player plays (MP3) — see {@link UNIVERSALLY_PLAYABLE_CODECS};
+ *  3. for a constant-bitrate library, the source's bitrate is known and no
+ *     higher than the library's (plus {@link PASSTHROUGH_BITRATE_HEADROOM}).
+ *     A 320 kbps MP3 in a 128 kbps library is still converted down: the user
+ *     asked for small files. A VBR or quality-based library (MPC Qn) has no
+ *     bitrate to compare against, so only a source already in its own codec
+ *     is copied — the user chose that format, and re-encoding it to itself
+ *     gains nothing.
+ *
+ * Anything else — flag off, unknown bitrate, unknown codec — converts as
+ * before. Pure: the decision uses only what the library database already holds
+ * about the source (`tracks.codec`, `tracks.bitrate` in bits per second).
+ */
+export function shouldPassThrough(
+  source: { codec: string; bitrate: number },
+  target: PassThroughTarget
+): boolean {
+  if (!target.enabled) return false;
+
+  const want = target.codecName.trim().toUpperCase();
+  if (UNRECONCILABLE_CODECS.has(want) || LOSSLESS_CODECS.has(want)) return false;
+  if (!LOSSY_SOURCE_CODECS.has(want)) return false;
+
+  const got = (source.codec ?? "").trim().toUpperCase();
+  if (!LOSSY_SOURCE_CODECS.has(got)) return false;
+  const sameCodec = got === want;
+  if (!sameCodec && !UNIVERSALLY_PLAYABLE_CODECS.has(got)) return false;
+
+  if (target.vbrEnabled || target.bitrateKbps == null) return sameCodec;
+
+  const gotKbps = source.bitrate / 1000;
+  if (!Number.isFinite(gotKbps) || gotKbps <= 0) return false;
+  return gotKbps <= target.bitrateKbps * (1 + PASSTHROUGH_BITRATE_HEADROOM);
+}

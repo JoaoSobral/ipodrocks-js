@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { FixedSizeList as List } from "react-window";
 import { RatingStars } from "../RatingStars";
 import { formatDuration, formatSize, formatBitrate, formatShadowCodecLabel, formatShadowCodecAndBitrate, formatShadowSize } from "../../utils/format";
-import { getTranscodableCodecConfigs, isVbrCapableCodec } from "../../utils/codec";
+import { getTranscodableCodecConfigs, isLossyShadowCodec, isVbrCapableCodec } from "../../utils/codec";
 import { Card } from "../common/Card";
 import { Button } from "../common/Button";
 import { InfoTooltip } from "../common/InfoTooltip";
@@ -172,6 +172,7 @@ export function LibraryPanel() {
   const [shadowSubmitted, setShadowSubmitted] = useState(false);
   const [shadowCodecConfigId, setShadowCodecConfigId] = useState<number | null>(null);
   const [shadowVbr, setShadowVbr] = useState(false);
+  const [shadowPassthrough, setShadowPassthrough] = useState(false);
   const [codecConfigs, setCodecConfigs] = useState<CodecConfig[]>([]);
   const [shadowBuildProgress, setShadowBuildProgress] = useState<ShadowBuildProgress | null>(null);
   const [showShadowBuild, setShowShadowBuild] = useState(false);
@@ -503,7 +504,8 @@ export function LibraryPanel() {
         shadowName,
         shadowPath,
         shadowCodecConfigId,
-        shadowVbr
+        shadowVbr,
+        shadowPassthrough
       );
     } catch (err) {
       console.error("Shadow create error:", err);
@@ -522,6 +524,7 @@ export function LibraryPanel() {
     setShadowPath("");
     setShadowCodecConfigId(null);
     setShadowVbr(false);
+    setShadowPassthrough(false);
     getShadowLibraries().then(setShadowLibs).catch(console.error);
   }
 
@@ -822,6 +825,7 @@ export function LibraryPanel() {
                     <p className="text-[10px] text-muted-foreground truncate leading-tight">
                       {sl.path} · {sl.trackCount} tracks
                       {" · "}{formatShadowSize(sl.totalBytes)}
+                      {sl.passthroughLossy && " · lossy files kept as-is"}
                     </p>
                     {sl.codecConfigMissing && (
                       <p className="text-[10px] text-destructive truncate leading-tight">
@@ -1260,6 +1264,7 @@ export function LibraryPanel() {
               setShadowCodecConfigId(id);
               const cc = transcodableCodecConfigs.find((c) => c.id === id);
               if (!isVbrCapableCodec(cc?.codec_name)) setShadowVbr(false);
+              if (!isLossyShadowCodec(cc?.codec_name)) setShadowPassthrough(false);
             }}
             placeholder="Select a codec…"
             hint={shadowSubmitted && shadowCodecConfigId == null ? "Please select a codec configuration" : undefined}
@@ -1277,6 +1282,23 @@ export function LibraryPanel() {
               <span className="flex items-center gap-1">
                 Variable bitrate (VBR)
                 <InfoTooltip text="Encode at a quality level derived from the chosen bitrate instead of a fixed bitrate. VBR usually gives better quality per file size." />
+              </span>
+            </label>
+          )}
+          {isLossyShadowCodec(
+            transcodableCodecConfigs.find((c) => c.id === shadowCodecConfigId)?.codec_name
+          ) && (
+            <label className="flex items-center gap-2 cursor-pointer text-sm text-foreground">
+              <input
+                type="checkbox"
+                data-testid="shadow-passthrough-lossy"
+                checked={shadowPassthrough}
+                onChange={(e) => setShadowPassthrough(e.target.checked)}
+                className="rounded border-border bg-muted/30 accent-primary focus:ring-primary/50"
+              />
+              <span className="flex items-center gap-1">
+                Don&apos;t re-encode files that are already lossy
+                <InfoTooltip text="Lossy files (MP3, AAC…) are copied as they are instead of being decoded and encoded again, which would only lose quality. A file is copied only when it is in this library's codec (or is an MP3, which every player plays) and its bitrate is no higher than this library's. With VBR or a quality setting (Musepack), only files already in this codec are copied. Everything else is converted as usual. This can only be chosen when the library is created." />
               </span>
             </label>
           )}

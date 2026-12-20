@@ -50,6 +50,32 @@ export class AppDatabase {
     this.migrateDeviceBuildRockboxDb();
     this.migrateDeviceHideOrphanWarning();
     this.migrateDeviceRemoteEnabled();
+    // After migrateShadowPausedStatus(), whose table rebuild uses an explicit
+    // column list that predates this column.
+    this.migrateShadowPassthroughLossy();
+  }
+
+  /**
+   * Add shadow_libraries.passthrough_lossy — copy lossy sources that already
+   * fit the library's codec and bitrate instead of re-encoding them (issue
+   * #162). Off for every existing library.
+   */
+  private migrateShadowPassthroughLossy(): void {
+    if (!this.db) return;
+    try {
+      const rows = this.db
+        .prepare("PRAGMA table_info(shadow_libraries)")
+        .all() as { name: string }[];
+      if (!new Set(rows.map((r) => r.name)).has("passthrough_lossy")) {
+        this.db
+          .prepare(
+            "ALTER TABLE shadow_libraries ADD COLUMN passthrough_lossy INTEGER NOT NULL DEFAULT 0"
+          )
+          .run();
+      }
+    } catch (err) {
+      console.error("[db] migration failed (migrateShadowPassthroughLossy):", err);
+    }
   }
 
   /**

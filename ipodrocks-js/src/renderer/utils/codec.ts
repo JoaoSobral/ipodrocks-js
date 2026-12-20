@@ -12,6 +12,17 @@ export function isVbrCapableCodec(codecName: string | null | undefined): boolean
 }
 
 /**
+ * Lossy codecs a shadow library can target. Only these offer "Don't re-encode
+ * files that are already lossy" — a lossless shadow exists to hold lossless
+ * files. Mirrors the main process's `shouldPassThrough()`.
+ */
+const LOSSY_SHADOW_CODECS = new Set(["MP3", "AAC", "OGG", "OPUS", "MPC"]);
+
+export function isLossyShadowCodec(codecName: string | null | undefined): boolean {
+  return LOSSY_SHADOW_CODECS.has((codecName ?? "").toUpperCase());
+}
+
+/**
  * Returns codec configs that can be used for transcoding (excludes DIRECT COPY,
  * and optionally MPC when mpcenc is unavailable).
  */

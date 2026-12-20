@@ -23,9 +23,11 @@ import {
   audioMatchesCodecConfig,
   canSkipProbe,
   emptyReconcileResult,
+  shouldPassThrough,
   UNRECONCILABLE_CODECS,
   type CodecMatchTarget,
   type MatchResult,
+  type PassThroughTarget,
   type ShadowReconcileResult,
 } from "./shadow-reconcile";
 
@@ -110,6 +112,7 @@ interface ShadowLibraryRow {
   codec_config_id: number;
   status: string;
   vbr_enabled: number;
+  passthrough_lossy: number;
   created_at: string;
   // Null when codec_config_id no longer resolves — see the LEFT JOIN below.
   codec_config_name: string | null;
@@ -186,6 +189,7 @@ export class ShadowLibraryManager {
   private stmtGetShadowTracksByLib: Database.Statement;
   private stmtFindByPath: Database.Statement;
   private stmtFindByName: Database.Statement;
+  private stmtCountByShadowPath: Database.Statement;
 
   constructor(db: Database.Database) {
     this.db = db;
@@ -199,7 +203,8 @@ export class ShadowLibraryManager {
     // no way to act on. See _rowToShadowLibrary for how the gap is reported.
     const baseQuery = `
       SELECT sl.id, sl.name, sl.path, sl.codec_config_id, sl.status,
-             sl.vbr_enabled, sl.created_at, cc.name as codec_config_name,
+             sl.vbr_enabled, sl.passthrough_lossy, sl.created_at,
+             cc.name as codec_config_name,
              c.name as codec_name,
              cc.bitrate_value, cc.quality_value, cc.bits_per_sample,
              -- The size of what this library wrote, as recorded when it was
@@ -221,8 +226,9 @@ export class ShadowLibraryManager {
     this.stmtGetById = db.prepare(baseQuery + " WHERE sl.id = ?");
 
     this.stmtInsert = db.prepare(
-      `INSERT INTO shadow_libraries (name, path, codec_config_id, vbr_enabled, status)
-       VALUES (?, ?, ?, ?, 'pending')`
+      `INSERT INTO shadow_libraries
+         (name, path, codec_config_id, vbr_enabled, passthrough_lossy, status)
+       VALUES (?, ?, ?, ?, ?, 'pending')`
     );
 
     this.stmtDelete = db.prepare(
@@ -272,7 +278,8 @@ export class ShadowLibraryManager {
     );
 
     this.stmtGetLibPathAndCodec = db.prepare(
-      "SELECT path, codec_config_id, vbr_enabled FROM shadow_libraries WHERE id = ?"
+      `SELECT path, codec_config_id, vbr_enabled, passthrough_lossy
+       FROM shadow_libraries WHERE id = ?`
     );
 
     this.stmtGetCodecConfig = db.prepare(
@@ -296,6 +303,9 @@ export class ShadowLibraryManager {
     );
     this.stmtFindByName = db.prepare(
       "SELECT id, name, path FROM shadow_libraries WHERE name = ?"
+    );
+    this.stmtCountByShadowPath = db.prepare(
+      "SELECT COUNT(*) AS n FROM shadow_tracks WHERE shadow_library_id = ? AND shadow_path = ?"
     );
   }
 
@@ -385,7 +395,8 @@ export class ShadowLibraryManager {
     name: string,
     libPath: string,
     codecConfigId: number,
-    vbrEnabled = false
+    vbrEnabled = false,
+    passthroughLossy = false
   ): number {
     if (!name?.trim()) throw new Error("Shadow library name is required");
     if (!libPath?.trim()) throw new Error("Shadow library path is required");
@@ -399,7 +410,8 @@ export class ShadowLibraryManager {
       name.trim(),
       resolvedPath,
       codecConfigId,
-      vbrEnabled ? 1 : 0
+      vbrEnabled ? 1 : 0,
+      passthroughLossy ? 1 : 0
     );
     return Number(info.lastInsertRowid);
   }
@@ -469,7 +481,12 @@ export class ShadowLibraryManager {
     // Read the three columns this needs directly rather than the full joined
     // listing row.
     const lib = this.stmtGetLibPathAndCodec.get(shadowLibId) as
-      | { path: string; codec_config_id: number; vbr_enabled: number }
+      | {
+          path: string;
+          codec_config_id: number;
+          vbr_enabled: number;
+          passthrough_lossy: number;
+        }
       | undefined;
     if (!lib) throw new Error(`Shadow library ${shadowLibId} not found`);
 
@@ -485,6 +502,11 @@ export class ShadowLibraryManager {
       vbrEnabled: !!lib.vbr_enabled,
       sourceDurationSec: null,
     };
+    const passThrough = this._passThroughTarget(
+      codecConfig,
+      !!lib.vbr_enabled,
+      !!lib.passthrough_lossy
+    );
 
     // Guard: an unreachable root (unmounted drive) would otherwise look like
     // "every file is gone" and wipe the whole library's rows in one sweep.
@@ -586,7 +608,7 @@ export class ShadowLibraryManager {
       const row = rowsByTrack.get(track.id);
       const destPath = path.join(
         lib.path,
-        this._computeShadowRelPath(track, codecConfig, libraryFolderPaths)
+        this._computeShadowRelPath(track, codecConfig, libraryFolderPaths, passThrough)
       );
       const st = this._statOnDisk(destPath);
 
@@ -658,7 +680,15 @@ export class ShadowLibraryManager {
       };
 
       let verdict: MatchResult;
-      if (canSkipProbe(trackTarget)) {
+      if (shouldPassThrough(track, passThrough)) {
+        // A copied source is identified by being the same size as the source,
+        // not by probing: the probe would compare it against the library's
+        // codec, which it deliberately is not in.
+        verdict =
+          track.fileSize > 0 && st.size === track.fileSize
+            ? { ok: true }
+            : { ok: false, reason: `size ${st.size} ≠ source ${track.fileSize}` };
+      } else if (canSkipProbe(trackTarget)) {
         // MPC: opening the file means a synchronous whole-file read, and the
         // unambiguous .mpc destination already tells us as much as a probe.
         verdict = { ok: true };
@@ -788,6 +818,7 @@ export class ShadowLibraryManager {
     const settings = this._buildConversionSettings(codecConfig, lib.vbrEnabled);
 
     let converted = 0;
+    let copied = 0;
     let skipped = 0;
     let errors = 0;
 
@@ -805,7 +836,7 @@ export class ShadowLibraryManager {
           total,
           currentFile: "",
           status: "paused",
-          logMessage: `Build paused (${converted} converted, ${skipped} skipped, ${errors} errors) — will resume on next launch`,
+          logMessage: `Build paused (${converted} converted, ${copied} copied as-is, ${skipped} skipped, ${errors} errors) — will resume on next launch`,
           logLevel: "info",
         });
         return;
@@ -868,6 +899,17 @@ export class ShadowLibraryManager {
             status: "building",
             logMessage: `Skipped (already exists): ${track.filename}`,
             logLevel: "skip",
+          });
+        } else if (result === "copied") {
+          copied++;
+          progressCallback?.({
+            shadowLibraryId: shadowLibId,
+            processed: i + 1,
+            total,
+            currentFile: track.filename,
+            status: "building",
+            logMessage: `Copied as-is (already lossy): ${track.filename}`,
+            logLevel: "success",
           });
         } else {
           converted++;
@@ -982,7 +1024,9 @@ export class ShadowLibraryManager {
       total,
       currentFile: "",
       status: hasErrors ? "error" : "complete",
-      logMessage: `${hasErrors ? "Build failed" : "Build complete"} — ${converted} converted, ${skipped} skipped${
+      logMessage: `${hasErrors ? "Build failed" : "Build complete"} — ${converted} converted, ${
+        copied > 0 ? `${copied} copied as-is, ` : ""
+      }${skipped} skipped${
         rec.adopted > 0 ? ` (${rec.adopted} adopted)` : ""
       }, ${errors} errors`,
       logLevel: hasErrors ? "error" : "info",
@@ -1338,11 +1382,17 @@ export class ShadowLibraryManager {
     libraryFolderPaths: Map<number, string>,
     signal?: AbortSignal,
     logCallback?: (line: string) => void
-  ): Promise<"converted" | "skipped"> {
+  ): Promise<"converted" | "copied" | "skipped"> {
+    const passThrough = this._passThroughTarget(
+      codecConfig,
+      lib.vbrEnabled,
+      lib.passthroughLossy
+    );
     const relPath = this._computeShadowRelPath(
       track,
       codecConfig,
-      libraryFolderPaths
+      libraryFolderPaths,
+      passThrough
     );
     const destPath = path.join(lib.path, relPath);
 
@@ -1362,6 +1412,12 @@ export class ShadowLibraryManager {
     }
 
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
+
+    if (shouldPassThrough(track, passThrough)) {
+      const copied = await this._copyTrack(track, lib, destPath, logCallback);
+      this._removeSupersededFile(lib, existing, destPath);
+      return copied;
+    }
 
     const settingsWithMeta: ConversionSettings = {
       ...settings,
@@ -1387,6 +1443,7 @@ export class ShadowLibraryManager {
         st?.size ?? null,
         st ? Math.floor(st.mtimeMs) : null
       );
+      this._removeSupersededFile(lib, existing, destPath);
       return "converted";
     } else {
       this.stmtInsertTrack.run(
@@ -1400,10 +1457,92 @@ export class ShadowLibraryManager {
     }
   }
 
+  /**
+   * Copy a lossy source into the shadow as it is (issue #162). Written straight
+   * to its destination: an interrupted copy leaves a file whose size differs
+   * from the source and no `synced` row, so the next reconcile rejects it and
+   * the next build copies it again.
+   */
+  private async _copyTrack(
+    track: Track,
+    lib: ShadowLibrary,
+    destPath: string,
+    logCallback?: (line: string) => void
+  ): Promise<"copied"> {
+    try {
+      await fsp.copyFile(findOnDisk(track.path), destPath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logCallback?.(`Copy error: ${msg}`);
+      try {
+        await fsp.unlink(destPath);
+      } catch { /* nothing was written */ }
+      this.stmtInsertTrack.run(lib.id, track.id, destPath, "error", `Copy failed: ${msg}`);
+      throw new Error(`Copy failed: ${msg}`);
+    }
+    const st = this._statOnDisk(destPath);
+    this.stmtInsertSyncedTrack.run(
+      lib.id,
+      track.id,
+      destPath,
+      st?.size ?? null,
+      st ? Math.floor(st.mtimeMs) : null
+    );
+    return "copied";
+  }
+
+  /**
+   * Delete the file a track's previous row pointed at, once a new one has been
+   * written somewhere else. With lossy pass-through a source replaced by one of
+   * a different bitrate moves between a copy (`song.mp3`) and a transcode
+   * (`song.m4a`); the row is replaced, so without this the old file would be
+   * left with nothing pointing at it.
+   *
+   * Only a file inside this library's root that no other row of the library
+   * still claims is touched. Callers have already refused a root that overlaps
+   * the user's data (`rootConflictFor`).
+   */
+  private _removeSupersededFile(
+    lib: ShadowLibrary,
+    previous: ShadowTrackRow | undefined,
+    destPath: string
+  ): void {
+    const old = previous?.shadow_path;
+    if (!old || this._samePath(old, destPath)) return;
+    const root = path.resolve(lib.path);
+    const resolved = path.resolve(old);
+    if (!resolved.startsWith(root + path.sep)) return;
+    const { n } = this.stmtCountByShadowPath.get(lib.id, old) as { n: number };
+    if (n > 0) return;
+    try {
+      fs.unlinkSync(findOnDisk(resolved));
+      removeEmptiedDirsSync(new Set([path.dirname(resolved)]), root);
+    } catch { /* already gone, or not ours to remove */ }
+  }
+
+  private _passThroughTarget(
+    codecConfig: CodecConfigRow,
+    vbrEnabled: boolean,
+    passthroughLossy: boolean
+  ): PassThroughTarget {
+    return {
+      enabled: passthroughLossy,
+      codecName: codecConfig.codec_name,
+      bitrateKbps: codecConfig.bitrate_value,
+      vbrEnabled,
+    };
+  }
+
+  /**
+   * Where a track lives inside the shadow root. Every pass — reconcile, build,
+   * propagate — computes it through here, so they agree on one destination. A
+   * passed-through source keeps its own extension: it *is* the source file.
+   */
   private _computeShadowRelPath(
     track: Track,
     codecConfig: CodecConfigRow,
-    libraryFolderPaths: Map<number, string>
+    libraryFolderPaths: Map<number, string>,
+    passThrough: PassThroughTarget
   ): string {
     const basePath = libraryFolderPaths.get(track.libraryFolderId);
     let relPath: string;
@@ -1412,6 +1551,8 @@ export class ShadowLibraryManager {
     } else {
       relPath = track.filename;
     }
+
+    if (shouldPassThrough(track, passThrough)) return relPath;
 
     const codecLower = codecConfig.codec_name.toLowerCase();
     return updateExtension(relPath, codecLower);
@@ -1454,6 +1595,7 @@ export class ShadowLibraryManager {
       codecBitsPerSample: row.bits_per_sample ?? null,
       totalBytes: row.total_bytes ?? 0,
       vbrEnabled: !!row.vbr_enabled,
+      passthroughLossy: !!row.passthrough_lossy,
       status: row.status as ShadowLibrary["status"],
       trackCount: row.track_count,
       createdAt: row.created_at,
