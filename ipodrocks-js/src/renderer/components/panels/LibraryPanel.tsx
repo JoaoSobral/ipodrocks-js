@@ -1184,7 +1184,7 @@ export function LibraryPanel() {
             ]}
           />
           <p className="text-xs text-muted-foreground">
-            Supported formats: MP3, M4A, FLAC, WAV, AIFF, OGG, Opus
+            Supported formats: MP3, M4A, M4B, FLAC, WAV, AIFF, OGG, Opus
           </p>
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => { setShowAddFolder(false); setFolderSubmitted(false); }}>Cancel</Button>

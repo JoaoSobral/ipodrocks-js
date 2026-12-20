@@ -186,6 +186,7 @@ const EXT_CODEC_MAP: Record<string, string> = {
   ".opus": "OPUS",
   ".aac": "AAC",
   ".m4a": "AAC",
+  ".m4b": "AAC",
   ".ogg": "OGG",
   ".flac": "FLAC",
   ".wav": "PCM",

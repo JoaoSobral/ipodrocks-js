@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.3.0] — 2026-12
+
+### ✨ Changes
+
+- Library scans now pick up `.m4b` audiobooks (AAC or ALAC).
+
 ## [3.2.3] — 2026-10
 
 ### ✨ Changes

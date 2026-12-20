@@ -56,7 +56,7 @@ If `mpcenc` is not on your PATH, iPodRocks will prompt when you select Musepack.
 
 ## Supported audio formats
 
-iPodRocks scans and catalogs these formats: MP3, FLAC, AAC, M4A, OGG, Opus, WAV, AIFF. Transcoding output supports MP3, AAC, Musepack (MPC), Opus, and OGG.
+iPodRocks scans and catalogs these formats: MP3, FLAC, AAC, M4A, M4B, OGG, Opus, WAV, AIFF. Transcoding output supports MP3, AAC, Musepack (MPC), Opus, and OGG.
 
 ## Data location
 
