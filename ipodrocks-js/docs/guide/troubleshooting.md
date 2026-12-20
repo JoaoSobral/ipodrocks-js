@@ -59,6 +59,11 @@ Common issues and how to fix them.
 - **Symptom:** Covers missing on the device after sync.
 - **Fix:** Ensure "Skip album artwork" is unchecked in the Sync panel. iPodRocks copies `cover.jpg`, `folder.png`, and similar files. If your files use different names, they may not be detected. Check that the library folder has artwork in the same folder as the audio files.
 
+## My shadow library re-encodes MP3s, or has .mp3 files in an AAC library
+
+- **Symptom:** Lossy files (MP3, AAC…) are re-encoded into the shadow library's codec. Or the reverse: an AAC shadow library holds some `.mp3` files.
+- **Fix:** This is set by the **Don't re-encode files that are already lossy** option, chosen when the shadow library is created (see [Library → Shadow libraries](/app-reference/library)). With it on, a lossy file that is in the library's codec, or is an MP3, and is no higher in bitrate than the library is copied as-is. That is why `.mp3` files can appear. With it off, every file is converted. To change the option, delete the shadow library and keep its files, then create it again at the same folder. Then run **⚙ → Prune orphan files**.
+
 ## Musepack (mpcenc) not found
 
 - **Symptom:** Prompt when selecting Musepack as codec.

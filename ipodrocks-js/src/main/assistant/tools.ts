@@ -2457,6 +2457,9 @@ const shadow_list: AiTool = {
         bitrate: l.codecBitrateValue,
         status: l.status,
         trackCount: l.trackCount,
+        // When true, lossy sources that already fit the codec and bitrate are
+        // copied as-is instead of re-encoded (chosen at creation only).
+        passthroughLossy: l.passthroughLossy,
         // When true, this library's codec configuration no longer exists
         // (e.g. lost across a downgrade/upgrade) — it can't be rebuilt, only
         // deleted and recreated at the same folder to adopt its files back.

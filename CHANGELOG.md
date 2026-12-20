@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### ✨ Changes
+
+- New shadow libraries can be set to copy already-lossy files as they are: tick **Don't re-encode files that are already lossy** when creating one (#162). Existing libraries are unchanged.
+
 ## [3.3.0] — 2026-12
 
 ### ✨ Changes

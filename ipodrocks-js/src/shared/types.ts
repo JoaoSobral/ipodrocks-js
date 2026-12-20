@@ -964,6 +964,12 @@ export interface ShadowLibrary {
   totalBytes: number;
   /** When true, lossy codecs are encoded in variable-bitrate (VBR) mode. */
   vbrEnabled: boolean;
+  /**
+   * When true, a lossy source that already fits this library's codec and
+   * bitrate is copied as-is instead of re-encoded (issue #162). Fixed at
+   * creation. See `shouldPassThrough()` in `shadow-reconcile.ts`.
+   */
+  passthroughLossy: boolean;
   status: "pending" | "building" | "ready" | "error" | "paused";
   trackCount: number;
   createdAt: string;

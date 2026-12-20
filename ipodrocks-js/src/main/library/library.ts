@@ -233,13 +233,15 @@ export class Library {
     name: string,
     libPath: string,
     codecConfigId: number,
-    vbrEnabled = false
+    vbrEnabled = false,
+    passthroughLossy = false
   ): number {
     return this.shadowManager.createShadowLibrary(
       name,
       libPath,
       codecConfigId,
-      vbrEnabled
+      vbrEnabled,
+      passthroughLossy
     );
   }
 

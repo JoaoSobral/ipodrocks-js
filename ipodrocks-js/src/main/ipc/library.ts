@@ -440,7 +440,13 @@ export function registerLibraryHandlers(): void {
     "shadow:create",
     safe("shadow:create", async (
       event,
-      config: { name: string; path: string; codecConfigId: number; vbrEnabled?: boolean }
+      config: {
+        name: string;
+        path: string;
+        codecConfigId: number;
+        vbrEnabled?: boolean;
+        passthroughLossy?: boolean;
+      }
     ) => {
       const denied = requireShadowOwner(event);
       if (denied) return denied;
@@ -483,7 +489,8 @@ export function registerLibraryHandlers(): void {
         config.name,
         validated.path,
         config.codecConfigId,
-        config.vbrEnabled ?? false
+        config.vbrEnabled ?? false,
+        config.passthroughLossy === true
       );
 
       const started = startShadowBuild(id, event.sender, "Shadow build", event.sessionId);
