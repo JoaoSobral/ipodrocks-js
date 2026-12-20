@@ -95,7 +95,7 @@ describe("jsonBody refuses compressed request bodies", () => {
       const res = await fetch(`http://127.0.0.1:${port}/`, {
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
-        body,
+        body: new Uint8Array(body),
       });
       return res.status;
     } finally {
