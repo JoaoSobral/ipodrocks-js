@@ -1,6 +1,6 @@
 {
   "name": "ipodrocks",
-  "version": "3.2.3",
+  "version": "3.3.0",
   "description": "iPod sync and library management",
   "author": {
     "name": "Pedro Goncalves",
@@ -73,9 +73,10 @@
     },
     "tar": "^8.0.0",
     "minimatch@>=7.0.0 <11.0.1": "^11.0.1",
-    "node-gyp": {
-      "tar": "^7.5.22"
-    }
+    "node-gyp": "^13.2.0",
+    "semver@<5.7.3": "^5.7.3",
+    "semver@>=6.0.0 <6.3.2": "^6.3.2",
+    "semver@>=7.0.0 <7.8.6": "^7.8.6"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.0.0",
@@ -102,7 +103,7 @@
     "jsdom": "^26.0.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.0.0",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitepress": "^1.6.4",
     "vitepress-plugin-diagrams": "^1.2.2",
     "vitest": "^5.0.5",

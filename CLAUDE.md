@@ -24,14 +24,22 @@ consequences worth keeping:
 anything else** — `node_modules` can sit well behind `package-lock.json`, and
 CI's `npm ci` never does. `npm ci` locally reproduces it exactly.
 
-**`tar` 8 is not a drop-in for `node-gyp`.** tar 8 removed the streaming
-`tar.extract({...})` that node-gyp pipes the Node headers into, so `npm ci`
-fails building `better-sqlite3` with "extract needs input or file". The
-`overrides` keep `tar ^8` globally but pin `node-gyp`'s own copy to `^7.5.22`
-until a node-gyp release accepts tar 8; drop that nested override then. A local
-`npm install` does not catch this, because this npm skips install scripts
-unless they are approved. CI runs them. Test with `npx node-gyp install
---devdir=<scratch>`.
+**`node-gyp` is overridden to `^13.2.0` because 12.x cannot use `tar` 8.**
+tar 8 removed the streaming `tar.extract({...})` that node-gyp ≤12 pipes the
+Node headers into, so `npm ci` failed building `better-sqlite3` with "extract
+needs input or file". node-gyp 13.2.0 depends on `tar ^8.0.2`; the override
+exists only because `@electron/rebuild` 4.2.x still asks for `^12`. Drop it
+once `@electron/rebuild` allows 13. Never pin `tar` back to 7 to fix a build:
+7.x carries open DoS advisories. A local `npm install` does not catch a break
+here, because this npm skips install scripts unless they are approved. CI runs
+them. Test with `npx node-gyp install --devdir=<scratch>`. node-gyp 13 needs
+Node ≥ 24.15.
+
+**Dependabot's `glob` alert (GHSA-c6wh-w8c3-cv3g, "<= 14.0.5") does not apply
+to the 7.2.3 copy** that `@electron/asar` 3.4.1 and `rimraf` 2 pull in through
+electron-builder: the flawed `ignore` composition (`slashRoot` + `escape()`) is
+from glob 9's rewrite. Do not override glob to 14 to silence it: both callers
+use glob 7's callback API, which 14 removed, so packaging breaks.
 
 **The e2e suite runs in parallel, except the web project.** The electron
 project spreads files across workers (`workers` in `playwright.config.ts`:

@@ -6,6 +6,13 @@
 
 - Library scans now pick up `.m4b` audiobooks (AAC or ALAC).
 
+### 🔒 Security
+
+- Development and build dependencies updated: Vite 7.3.8 (dev-server remote
+  code execution), node-gyp 13.2.0 so every copy of `tar` is 8.x (two
+  denial-of-service flaws), and patched `semver` 5/6/7 (ReDoS). None of these
+  ship in the app or the Docker image; nothing to do as a user.
+
 ## [3.2.3] — 2026-10
 
 ### ✨ Changes
