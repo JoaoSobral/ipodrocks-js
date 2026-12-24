@@ -1927,6 +1927,11 @@ e2e `lossless-check` / `web-lossless-check`.
 
 **Deleting the row is not always enough.** `shadow_tracks.shadow_path` is the only record of where a transcode lives on disk, so it must be *captured before* the row is deleted — `deleteRemovedTracks()` returns it as `removedShadowPaths` and the scan hands it to `ShadowLibraryManager.deleteOrphanedShadowFiles()`. Deleting the row first is what let renamed album folders leave their old transcodes behind forever. Any dependent table that points at a file on disk needs the same treatment.
 
+**A "tracks in this folder" query ends its prefix with the path separator**
+(`folderLikePattern()`). Without it a scan of `/lib/1` matched `/lib/10/…` and
+deleted that folder's tracks as removed; pinned in
+`regressions/scan-folder-prefix.test.ts` and e2e `library-scan-folder-prefix`.
+
 This has already caused three shipped bugs — orphaned `codec_configurations` (issue #105), orphaned `playlist_items` (playlists holding deleted songs), and orphaned shadow transcodes (shadow libraries accumulating a copy of every renamed album). **When adding a table that references `tracks(id)`, add its delete to `deleteRemovedTracks()` too**, and cover it with a regression test that deletes with FKs off (see `src/__tests__/regressions/playlist-reconcile.test.ts`).
 
 ## Hazard: the M4A ReplayGain writer only ever appends to a trailing `moov`
