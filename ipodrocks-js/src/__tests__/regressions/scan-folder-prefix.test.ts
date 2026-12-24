@@ -33,9 +33,10 @@ function write(rel: string): string {
 }
 
 function paths(): string[] {
-  return (db.prepare("SELECT path FROM tracks ORDER BY path").all() as { path: string }[]).map((r) =>
-    path.relative(root, r.path).split(path.sep).join("/")
-  );
+  // Sorted after normalising: a Windows `\\` orders differently from `/`.
+  return (db.prepare("SELECT path FROM tracks").all() as { path: string }[])
+    .map((r) => path.relative(root, r.path).split(path.sep).join("/"))
+    .sort();
 }
 
 beforeEach(() => {
