@@ -53,6 +53,26 @@ export function folderLikePattern(folderKey: string): string {
  */
 const SQL_PARAM_CHUNK = 500;
 
+/**
+ * How many files a scan reads at once. Two keeps the next file loading while
+ * one is parsed and hashed; more makes a spinning disk seek between them.
+ */
+const SCAN_READ_AHEAD = 2;
+
+type FileRead =
+  | { kind: "unchanged" }
+  | { kind: "failed"; error: unknown }
+  | {
+      kind: "read";
+      dbPath: string;
+      mtimeMs: number;
+      fileSize: number;
+      metadata: Awaited<ReturnType<MetadataExtractor["extractMetadata"]>>;
+      audioInfo: Awaited<ReturnType<MetadataExtractor["extractAudioInfo"]>>;
+      features: Awaited<ReturnType<MetadataExtractor["extractAudioFeatures"]>>;
+      fileHash: string;
+    };
+
 interface TrackUpsertData {
   path: string;
   filename: string;
@@ -276,7 +296,12 @@ export class LibraryScanner {
     const folderId = this.getOrCreateFolderId(folderKey, contentType);
     const existingMtimes = this.loadExistingMtimes(folderKey);
     const zeroDurationPaths = this.loadZeroDurationPaths(folderKey);
-    const audioFiles = this.collectAudioFiles(folder);
+    const audioFiles = await this.collectAudioFiles(folder, signal);
+    // A cancelled walk is a partial listing. Carrying on would read every file it
+    // did not reach as deleted and drop those tracks from the library.
+    if (signal?.aborted) {
+      return { filesAdded: 0, filesProcessed: 0, filesRemoved: 0, cancelled: true };
+    }
     const audioFileSet = new Set(audioFiles.map(normalizePath));
     const total = audioFiles.length;
     let filesProcessed = 0;
@@ -285,8 +310,44 @@ export class LibraryScanner {
     const addedTrackPaths: string[] = [];
     const updatedTrackPaths: string[] = [];
 
+    // Files are read ahead, a few at a time, but committed one by one in the
+    // walk's order: track ids and the progress feed stay deterministic, and
+    // every database write still happens in one place.
+    const readAhead: Promise<FileRead>[] = [];
+    let nextToRead = 0;
+    const read = (filePath: string) =>
+      this.readForScan(filePath, {
+        contentType,
+        scanHarmonicData,
+        existingMtimes,
+        zeroDurationPaths,
+        signal,
+      });
+
     for (const filePath of audioFiles) {
-      if (signal?.aborted) {
+      // Checked before the read-ahead is topped up, so a cancel starts nothing new.
+      while (
+        !signal?.aborted &&
+        readAhead.length < SCAN_READ_AHEAD &&
+        nextToRead < audioFiles.length
+      ) {
+        readAhead.push(read(audioFiles[nextToRead++]));
+      }
+
+      if (!signal?.aborted) {
+        progressCallback?.({
+          file: path.basename(filePath),
+          processed: filesProcessed,
+          total,
+          status: "scanning",
+        });
+      }
+
+      const next = await readAhead.shift();
+
+      if (signal?.aborted || !next) {
+        // Reads never reject; let the ones in flight close their files.
+        await Promise.all(readAhead);
         progressCallback?.({
           file: filePath,
           processed: filesProcessed,
@@ -296,69 +357,22 @@ export class LibraryScanner {
         return { filesAdded, filesProcessed, filesRemoved: 0, cancelled: true };
       }
 
-      progressCallback?.({
-        file: path.basename(filePath),
-        processed: filesProcessed,
-        total,
-        status: "scanning",
-      });
+      if (next.kind === "unchanged") {
+        filesProcessed++;
+        progressCallback?.({
+          file: path.basename(filePath),
+          processed: filesProcessed,
+          total,
+          status: "skipped",
+        });
+        continue;
+      }
 
       try {
-        let stat: fs.Stats;
-        try {
-          stat = fs.statSync(filePath);
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          errors.push(`${path.basename(filePath)}: ${msg}`);
-          filesProcessed++;
-          progressCallback?.({
-            file: path.basename(filePath),
-            processed: filesProcessed,
-            total,
-            status: "error",
-          });
-          continue;
-        }
-        // NFC form used as the DB/comparison key; `filePath` (raw) stays the
-        // source of truth for filesystem reads below.
-        const dbPath = normalizePath(filePath);
-        const mtimeMs = stat.mtimeMs;
-        const storedMtimeMs = existingMtimes.get(dbPath);
-        if (
-          storedMtimeMs != null &&
-          Math.abs(storedMtimeMs - mtimeMs) < 1000 &&
-          !zeroDurationPaths.has(dbPath)
-        ) {
-          filesProcessed++;
-          progressCallback?.({
-            file: path.basename(filePath),
-            processed: filesProcessed,
-            total,
-            status: "skipped",
-          });
-          continue;
-        }
-
+        if (next.kind === "failed") throw next.error;
+        const { dbPath, mtimeMs, fileSize, metadata, audioInfo, features, fileHash } = next;
         const isNew = !existingMtimes.has(dbPath);
 
-        const metadataPromise = this.metadataExtractor.extractMetadata(
-          filePath,
-          contentType
-        );
-        const audioInfoPromise =
-          this.metadataExtractor.extractAudioInfo(filePath);
-        const featuresPromise = scanHarmonicData
-          ? this.metadataExtractor.extractAudioFeatures(filePath)
-          : Promise.resolve({ key: null, bpm: null, camelot: null });
-        const [metadata, audioInfo, features] = await Promise.all([
-          metadataPromise,
-          audioInfoPromise,
-          featuresPromise,
-        ]);
-
-        const fileSize = stat.size;
-
-        const fileHash = this.hashManager.computeFileHash(filePath);
         const metadataHash = this.hashManager.computeMetadataHash({
           artist: metadata.artist,
           album: metadata.album,
@@ -839,16 +853,71 @@ export class LibraryScanner {
   // ---------------------------------------------------------------------------
 
   /**
+   * Everything a scan reads from one file, with no database writes. Never
+   * rejects: it runs ahead of the loop that awaits it, where a rejection nobody
+   * is waiting for yet would be unhandled.
+   */
+  private async readForScan(
+    filePath: string,
+    opts: {
+      contentType: string;
+      scanHarmonicData: boolean;
+      existingMtimes: Map<string, number>;
+      zeroDurationPaths: Set<string>;
+      signal?: AbortSignal;
+    }
+  ): Promise<FileRead> {
+    try {
+      const stat = await fs.promises.stat(filePath);
+      // NFC form used as the DB/comparison key; `filePath` (raw) stays the
+      // source of truth for filesystem reads below.
+      const dbPath = normalizePath(filePath);
+      const mtimeMs = stat.mtimeMs;
+      const storedMtimeMs = opts.existingMtimes.get(dbPath);
+      if (
+        storedMtimeMs != null &&
+        Math.abs(storedMtimeMs - mtimeMs) < 1000 &&
+        !opts.zeroDurationPaths.has(dbPath)
+      ) {
+        return { kind: "unchanged" };
+      }
+
+      const [metadata, audioInfo, features] = await Promise.all([
+        this.metadataExtractor.extractMetadata(filePath, opts.contentType),
+        this.metadataExtractor.extractAudioInfo(filePath),
+        opts.scanHarmonicData
+          ? this.metadataExtractor.extractAudioFeatures(filePath)
+          : Promise.resolve({ key: null, bpm: null, camelot: null }),
+      ]);
+      const fileHash = await this.hashManager.computeFileHashAsync(filePath, opts.signal);
+
+      return {
+        kind: "read",
+        dbPath,
+        mtimeMs,
+        fileSize: stat.size,
+        metadata,
+        audioInfo,
+        features,
+        fileHash,
+      };
+    } catch (error) {
+      return { kind: "failed", error };
+    }
+  }
+
+  /**
    * Recursively collect all audio files under a directory.
    * Manual walk to stay compatible with Node 18 (no recursive readdirSync
    * with withFileTypes).
    */
-  private collectAudioFiles(dir: string): string[] {
+  private async collectAudioFiles(dir: string, signal?: AbortSignal): Promise<string[]> {
     const files: string[] = [];
-    const walk = (current: string): void => {
+    const walk = async (current: string): Promise<void> => {
+      if (signal?.aborted) return;
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(current, { withFileTypes: true });
+        entries = await fs.promises.readdir(current, { withFileTypes: true });
       } catch {
         return;
       }
@@ -858,7 +927,7 @@ export class LibraryScanner {
           // Skip trash/recycle-bin folders: a deleted copy of a track inside
           // a scanned folder must not be indexed as a real library track.
           if (isTrashDirectory(entry.name)) continue;
-          walk(full);
+          await walk(full);
         } else if (
           entry.isFile() &&
           !isMacosMetadataFile(entry.name) &&
@@ -868,7 +937,7 @@ export class LibraryScanner {
         }
       }
     };
-    walk(dir);
+    await walk(dir);
     return files;
   }
 

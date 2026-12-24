@@ -4,6 +4,9 @@ import Database from "better-sqlite3";
 
 import { normalizePath } from "../utils/normalize-path";
 
+/** Large enough that a network read is few round trips, small enough not to stall. */
+const HASH_CHUNK_BYTES = 512 * 1024;
+
 /**
  * Represents a content hash record for fast file comparison.
  */
@@ -95,6 +98,37 @@ export class HashManager {
       }
       return hash.digest("hex");
     } catch (err) {
+      console.warn(`[hash-manager] computeFileHash failed for ${filePath}:`, err instanceof Error ? err.message : err);
+      return "";
+    }
+  }
+
+  /**
+   * {@link computeFileHash} without blocking the event loop, for the scan: the
+   * whole file is read, which over a network share takes long enough to freeze
+   * the window (and every browser client) when done synchronously.
+   *
+   * Rejects only when `signal` aborts, so a cancelled scan can never mistake a
+   * half-read file for one that failed to hash.
+   */
+  async computeFileHashAsync(filePath: string, signal?: AbortSignal): Promise<string> {
+    try {
+      const hash = crypto.createHash("sha256");
+      const handle = await fs.promises.open(filePath, "r");
+      try {
+        const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+        for (;;) {
+          signal?.throwIfAborted();
+          const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+          if (bytesRead === 0) break;
+          hash.update(buf.subarray(0, bytesRead));
+        }
+      } finally {
+        await handle.close();
+      }
+      return hash.digest("hex");
+    } catch (err) {
+      if (signal?.aborted) throw err;
       console.warn(`[hash-manager] computeFileHash failed for ${filePath}:`, err instanceof Error ? err.message : err);
       return "";
     }
