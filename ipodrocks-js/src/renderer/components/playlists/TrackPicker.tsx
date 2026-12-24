@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FixedSizeList as List } from "react-window";
+import { List, type RowComponentProps } from "react-window";
 import { Input, Select } from "../common";
 import { TableHeader } from "../common/TableHeader";
 import { Label } from "../common/Label";
@@ -29,6 +29,87 @@ interface TrackPickerProps {
   /** Hard cap; once reached, unselected rows can no longer be ticked. */
   maxSelection: number;
   loading?: boolean;
+}
+
+interface PickerRowProps {
+  tracks: Track[];
+  selected: Set<number>;
+  atCapacity: boolean;
+  maxSelection: number;
+  onToggle: (id: number) => void;
+}
+
+const rowKey = (index: number, { tracks }: PickerRowProps) => tracks[index].id;
+
+/** At module level on purpose: a component made during render is a new type
+ *  each time, and React would rebuild every visible row. */
+function PickerRow({
+  ariaAttributes,
+  index,
+  style,
+  tracks,
+  selected,
+  atCapacity,
+  maxSelection,
+  onToggle,
+}: RowComponentProps<PickerRowProps>) {
+  const t = tracks[index];
+  const isSelected = selected.has(t.id);
+  const isBlocked = !isSelected && atCapacity;
+  return (
+    <div
+      {...ariaAttributes}
+      style={style}
+      data-testid={`classic-track-row-${t.id}`}
+      className={`flex items-center gap-2 px-2 py-1.5 text-xs border-b border-border transition-colors ${
+        isBlocked
+          ? "opacity-40 cursor-not-allowed"
+          : "cursor-pointer hover:bg-muted/30"
+      } ${isSelected ? "bg-primary/10" : ""}`}
+      title={
+        isBlocked
+          ? `Playlist is full (${maxSelection} songs)`
+          : "Click to select"
+      }
+      onClick={() => onToggle(t.id)}
+    >
+      <span className="w-8 shrink-0 flex items-center">
+        <input
+          type="checkbox"
+          checked={isSelected}
+          disabled={isBlocked}
+          onChange={() => onToggle(t.id)}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Select ${t.title}`}
+          className="accent-primary shrink-0"
+        />
+      </span>
+      <span
+        className="flex-[3] truncate text-foreground"
+        style={{ minWidth: "140px" }}
+      >
+        {t.title}
+      </span>
+      <span
+        className="flex-[2] truncate text-muted-foreground"
+        style={{ minWidth: "110px" }}
+      >
+        {t.artist}
+      </span>
+      <span
+        className="flex-[2] truncate text-muted-foreground"
+        style={{ minWidth: "110px" }}
+      >
+        {t.album}
+      </span>
+      <span className="w-24 min-w-[80px] truncate text-muted-foreground">
+        {t.genre}
+      </span>
+      <span className="w-16 min-w-[56px] text-muted-foreground tabular-nums">
+        {formatDuration(t.duration)}
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -256,71 +337,20 @@ export function TrackPicker({
               </p>
             ) : (
               <List
-                height={Math.max(listHeight - 33, 100)}
-                itemCount={filtered.length}
-                itemSize={32}
-                width="100%"
                 className="scrollbar-thin"
-              >
-                {({ index, style }) => {
-                  const t = filtered[index];
-                  const isSelected = selectedSet.has(t.id);
-                  const isBlocked = !isSelected && atCapacity;
-                  return (
-                    <div
-                      style={style}
-                      data-testid={`classic-track-row-${t.id}`}
-                      className={`flex items-center gap-2 px-2 py-1.5 text-xs border-b border-border transition-colors ${
-                        isBlocked
-                          ? "opacity-40 cursor-not-allowed"
-                          : "cursor-pointer hover:bg-muted/30"
-                      } ${isSelected ? "bg-primary/10" : ""}`}
-                      title={
-                        isBlocked
-                          ? `Playlist is full (${maxSelection} songs)`
-                          : "Click to select"
-                      }
-                      onClick={() => toggleTrack(t.id)}
-                    >
-                      <span className="w-8 shrink-0 flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          disabled={isBlocked}
-                          onChange={() => toggleTrack(t.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          aria-label={`Select ${t.title}`}
-                          className="accent-primary shrink-0"
-                        />
-                      </span>
-                      <span
-                        className="flex-[3] truncate text-foreground"
-                        style={{ minWidth: "140px" }}
-                      >
-                        {t.title}
-                      </span>
-                      <span
-                        className="flex-[2] truncate text-muted-foreground"
-                        style={{ minWidth: "110px" }}
-                      >
-                        {t.artist}
-                      </span>
-                      <span
-                        className="flex-[2] truncate text-muted-foreground"
-                        style={{ minWidth: "110px" }}
-                      >
-                        {t.album}
-                      </span>
-                      <span className="w-24 min-w-[80px] truncate text-muted-foreground">
-                        {t.genre}
-                      </span>
-                      <span className="w-16 min-w-[56px] text-muted-foreground tabular-nums">
-                        {formatDuration(t.duration)}
-                      </span>
-                    </div>
-                  );
+                style={{ height: Math.max(listHeight - 33, 100) }}
+                rowCount={filtered.length}
+                rowHeight={32}
+                rowKey={rowKey}
+                rowComponent={PickerRow}
+                rowProps={{
+                  tracks: filtered,
+                  selected: selectedSet,
+                  atCapacity,
+                  maxSelection,
+                  onToggle: toggleTrack,
                 }}
-              </List>
+              />
             )}
           </div>
         </div>
