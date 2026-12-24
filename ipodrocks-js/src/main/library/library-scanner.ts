@@ -354,7 +354,17 @@ export class LibraryScanner {
           total,
           status: "cancelled",
         });
-        return { filesAdded, filesProcessed, filesRemoved: 0, cancelled: true };
+        // Already committed, and the next scan will skip them as unchanged, so
+        // the caller has to hear about them now.
+        return {
+          filesAdded,
+          filesProcessed,
+          filesRemoved: 0,
+          cancelled: true,
+          errors,
+          addedTrackPaths,
+          updatedTrackPaths,
+        };
       }
 
       if (next.kind === "unchanged") {

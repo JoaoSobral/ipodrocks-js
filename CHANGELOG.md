@@ -10,6 +10,7 @@
 
 ### 🐛 Fixes
 
+- Stopping a scan part-way no longer leaves shadow libraries and playlists out of step with the changes it had already made.
 - Scanning a library folder no longer removes the tracks of another folder whose path starts with the same characters (`Music` and `Music2`).
 
 ## [3.3.1] — 2026-12

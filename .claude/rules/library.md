@@ -57,6 +57,11 @@ not reached. File reads run `SCAN_READ_AHEAD` at a time in `readForScan()`, whic
 never rejects and never writes; commits stay in walk order. Pinned in
 `regressions/scan-read-ahead` and e2e `library-scan-cancel`.
 
+**A cancelled scan still runs `applyLibraryChanges()`** (`ipc/library.ts`): what it
+committed is final and the next scan skips those files, so skipping it would strand
+removed tracks' transcodes and never send added ones to the shadow. Pinned in
+`regressions/scan-cancel-propagation`.
+
 ## Key/BPM analysis is the scan's last phase
 
 `runLibraryScan()` (`ipc/library.ts`) ends with `analyzeMissingKeysDuringScan()`

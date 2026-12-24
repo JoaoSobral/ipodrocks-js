@@ -193,6 +193,35 @@ export async function runLibraryScan(
   const allUpdated: string[] = [];
   const allRemovedIds: number[] = [];
   const allRemovedShadowPaths: string[] = [];
+  /**
+   * Carry what the scan committed into the shadow libraries and playlists. A
+   * cancelled scan needs it as much as a finished one: the rows are already
+   * written and the next scan skips those files as unchanged, so this is the
+   * only chance to pass them on. `removedShadowPaths` exists nowhere else.
+   */
+  const applyLibraryChanges = () => {
+    if (
+      allAdded.length > 0 ||
+      allUpdated.length > 0 ||
+      allRemovedIds.length > 0 ||
+      allRemovedShadowPaths.length > 0
+    ) {
+      lib
+        .propagateScanToShadows(
+          allAdded,
+          allUpdated,
+          allRemovedIds,
+          undefined,
+          allRemovedShadowPaths
+        )
+        .catch((err) => console.error("[ipc] Shadow propagation error:", err));
+    }
+    invalidateAssistantCache(); // F9: library changed, rebuild context on next chat
+    // Keep playlists honest: drop songs that no longer exist and re-resolve
+    // smart playlists so they also pick up whatever this scan just added.
+    return reconcilePlaylistsAfterLibraryChange("library scan");
+  };
+
   try {
     for (const folder of folders) {
       const validated = validateFolderPath(folder.path);
@@ -222,6 +251,7 @@ export async function runLibraryScan(
       if (result.removedShadowPaths?.length)
         allRemovedShadowPaths.push(...result.removedShadowPaths);
       if (result.cancelled) {
+        applyLibraryChanges();
         return {
           filesAdded: totalAdded,
           filesProcessed: totalProcessed,
@@ -251,6 +281,7 @@ export async function runLibraryScan(
     }
     const keysAnalyzed = "processed" in analysis ? analysis.processed : 0;
     if (scan.controller.signal.aborted) {
+      applyLibraryChanges();
       return {
         filesAdded: totalAdded,
         filesProcessed: totalProcessed,
@@ -263,33 +294,13 @@ export async function runLibraryScan(
       };
     }
 
-    if (
-      allAdded.length > 0 ||
-      allUpdated.length > 0 ||
-      allRemovedIds.length > 0 ||
-      allRemovedShadowPaths.length > 0
-    ) {
-      lib
-        .propagateScanToShadows(
-          allAdded,
-          allUpdated,
-          allRemovedIds,
-          undefined,
-          allRemovedShadowPaths
-        )
-        .catch((err) => console.error("[ipc] Shadow propagation error:", err));
-    }
+    const playlistSummary = applyLibraryChanges();
 
     logActivity(
       getLibrary().getConnection(),
       "library_scan",
       `Scanned ${totalProcessed} files, ${totalAdded} added, ${totalRemoved} removed`
     );
-    invalidateAssistantCache(); // F9: library changed, rebuild context on next chat
-
-    // Keep playlists honest: drop songs that no longer exist and re-resolve
-    // smart playlists so they also pick up whatever this scan just added.
-    const playlistSummary = reconcilePlaylistsAfterLibraryChange("library scan");
     recordLibraryScan(lib.getConnection());
 
     return {
