@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { toast } from "sonner";
-import { FixedSizeList as List } from "react-window";
+import { List, type RowComponentProps } from "react-window";
 import { RatingStars } from "../RatingStars";
 import { formatDuration, formatSize, formatBitrate, formatShadowCodecLabel, formatShadowCodecAndBitrate, formatShadowSize } from "../../utils/format";
 import { getTranscodableCodecConfigs, isLossyShadowCodec, isVbrCapableCodec } from "../../utils/codec";
@@ -121,6 +121,95 @@ function losslessRank(t: Track): number {
 }
 
 const FLAGGED_FILTER = new Set<string>(["lossy_strong", "lossy", "upsampled", "possibly_lossy"]);
+
+interface TrackRowProps {
+  tracks: Track[];
+  currentTrackId: number | undefined;
+  /** Paths on the selected device, or null when none is selected. */
+  syncedPaths: Set<string> | null;
+  onPlay: (track: Track, queue: Track[]) => void;
+  onRate: (trackId: number, rating: number | null) => void;
+}
+
+const rowKey = (index: number, { tracks }: TrackRowProps) => tracks[index].id;
+
+/** At module level on purpose: a component made during render is a new type
+ *  each time, and React would rebuild every visible row. */
+function TrackRow({
+  ariaAttributes,
+  index,
+  style,
+  tracks,
+  currentTrackId,
+  syncedPaths,
+  onPlay,
+  onRate,
+}: RowComponentProps<TrackRowProps>) {
+  const t = tracks[index];
+  return (
+    <div
+      {...ariaAttributes}
+      style={style}
+      data-testid={`library-track-row-${t.id}`}
+      className={`group flex items-center gap-2 px-2 py-1.5 text-xs hover:bg-muted/30 border-b border-border transition-colors cursor-pointer ${
+        t.id === currentTrackId ? "bg-primary/10" : ""
+      }`}
+      title="Double-click to play"
+      onDoubleClick={() => {
+        const start = Math.max(0, index - 250);
+        onPlay(t, tracks.slice(start, start + 500));
+      }}
+    >
+      <span className="flex-[3] min-w-[120px] flex items-center gap-1.5 overflow-hidden">
+        <span className="shrink-0 opacity-0 group-hover:opacity-100 text-primary transition-opacity text-[10px] leading-none">▶</span>
+        <span className="truncate text-foreground">{t.title}</span>
+      </span>
+      <span className="flex-[2] min-w-[100px] truncate text-muted-foreground">{t.artist}</span>
+      <span className="flex-[2] min-w-[100px] truncate text-muted-foreground">{t.album}</span>
+      <span className="w-24 min-w-[80px] truncate text-muted-foreground">{t.genre}</span>
+      <span className="w-24 min-w-[90px] shrink-0">
+        <RatingStars
+          rating={t.rating}
+          fromDevice={t.ratingSourceDeviceId !== null}
+          onChange={(newRating) => onRate(t.id, newRating)}
+        />
+      </span>
+      <span className="w-16 min-w-[56px] text-muted-foreground tabular-nums">
+        {formatDuration(t.duration)}
+      </span>
+      <span className="w-14 min-w-[48px] text-muted-foreground text-xs">{t.codec}</span>
+      <span className="w-20 min-w-[64px] text-muted-foreground text-xs">
+        {formatBitrate(t.bitrate)}
+      </span>
+      <span className="w-12 min-w-[36px] text-muted-foreground text-xs">
+        {t.bitsPerSample ? `${t.bitsPerSample}-bit` : "—"}
+      </span>
+      <span className="w-16 min-w-[56px] text-muted-foreground text-xs capitalize">
+        {t.contentType || "—"}
+      </span>
+      <span className="w-20 min-w-[72px] shrink-0" data-testid="lossless-cell">
+        {t.losslessVerdict ? (
+          <LosslessBadge
+            verdict={t.losslessVerdict}
+            override={t.losslessOverride}
+            title={losslessTooltip(t.losslessVerdict, {
+              cutoffHz: t.losslessCutoffHz,
+              source: t.losslessSource,
+              confidence: t.losslessConfidence,
+              override: t.losslessOverride,
+            })}
+          />
+        ) : null}
+      </span>
+      <span className="w-16 min-w-[56px] text-right text-success">
+        {syncedPaths?.has(t.path) ? "✓" : "—"}
+      </span>
+      <span className="w-16 min-w-[56px] text-right text-muted-foreground text-xs tabular-nums">
+        {formatSize(t.fileSize)}
+      </span>
+    </div>
+  );
+}
 
 export function LibraryPanel() {
   const tracks = useLibraryStore((s) => s.tracks);
@@ -371,6 +460,12 @@ export function LibraryPanel() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [losslessReportVersion]);
+
+  function rateTrack(trackId: number, rating: number | null) {
+    setTrackRating(trackId, rating)
+      .then(() => fetchTracks(undefined, { silent: true }))
+      .catch(console.error);
+  }
 
   function toggleSort(field: SortField) {
     if (sortField === field) {
@@ -1058,79 +1153,20 @@ export function LibraryPanel() {
                 <p className="text-center text-xs text-muted-foreground py-8">No tracks found</p>
               ) : (
                 <List
-                  height={Math.max(trackListHeight - 33, 100)}
-                  itemCount={filtered.length}
-                  itemSize={32}
-                  width="100%"
                   className="scrollbar-thin"
-                >
-                  {({ index, style }) => {
-                    const t = filtered[index];
-                    return (
-                      <div
-                        style={style}
-                        className={`group flex items-center gap-2 px-2 py-1.5 text-xs hover:bg-muted/30 border-b border-border transition-colors cursor-pointer ${
-                          t.id === currentTrackId ? "bg-primary/10" : ""
-                        }`}
-                        title="Double-click to play"
-                        onDoubleClick={() => {
-                          const start = Math.max(0, index - 250);
-                          playTrack(t, filtered.slice(start, start + 500));
-                        }}
-                      >
-                        <span className="flex-[3] min-w-[120px] flex items-center gap-1.5 overflow-hidden">
-                          <span className="shrink-0 opacity-0 group-hover:opacity-100 text-primary transition-opacity text-[10px] leading-none">▶</span>
-                          <span className="truncate text-foreground">{t.title}</span>
-                        </span>
-                        <span className="flex-[2] min-w-[100px] truncate text-muted-foreground">{t.artist}</span>
-                        <span className="flex-[2] min-w-[100px] truncate text-muted-foreground">{t.album}</span>
-                        <span className="w-24 min-w-[80px] truncate text-muted-foreground">{t.genre}</span>
-                        <span className="w-24 min-w-[90px] shrink-0">
-                          <RatingStars
-                            rating={t.rating}
-                            fromDevice={t.ratingSourceDeviceId !== null}
-                            onChange={(newRating) => {
-                              setTrackRating(t.id, newRating).then(() => fetchTracks(undefined, { silent: true })).catch(console.error);
-                            }}
-                          />
-                        </span>
-                        <span className="w-16 min-w-[56px] text-muted-foreground tabular-nums">
-                          {formatDuration(t.duration)}
-                        </span>
-                        <span className="w-14 min-w-[48px] text-muted-foreground text-xs">{t.codec}</span>
-                        <span className="w-20 min-w-[64px] text-muted-foreground text-xs">
-                          {formatBitrate(t.bitrate)}
-                        </span>
-                        <span className="w-12 min-w-[36px] text-muted-foreground text-xs">
-                          {t.bitsPerSample ? `${t.bitsPerSample}-bit` : "—"}
-                        </span>
-                        <span className="w-16 min-w-[56px] text-muted-foreground text-xs capitalize">
-                          {t.contentType || "—"}
-                        </span>
-                        <span className="w-20 min-w-[72px] shrink-0" data-testid="lossless-cell">
-                          {t.losslessVerdict ? (
-                            <LosslessBadge
-                              verdict={t.losslessVerdict}
-                              override={t.losslessOverride}
-                              title={losslessTooltip(t.losslessVerdict, {
-                                cutoffHz: t.losslessCutoffHz,
-                                source: t.losslessSource,
-                                confidence: t.losslessConfidence,
-                                override: t.losslessOverride,
-                              })}
-                            />
-                          ) : null}
-                        </span>
-                        <span className="w-16 min-w-[56px] text-right text-success">
-                          {selectedDeviceId != null && syncedPaths.has(t.path) ? "✓" : "—"}
-                        </span>
-                        <span className="w-16 min-w-[56px] text-right text-muted-foreground text-xs tabular-nums">
-                          {formatSize(t.fileSize)}
-                        </span>
-                      </div>
-                    );
+                  style={{ height: Math.max(trackListHeight - 33, 100) }}
+                  rowCount={filtered.length}
+                  rowHeight={32}
+                  rowKey={rowKey}
+                  rowComponent={TrackRow}
+                  rowProps={{
+                    tracks: filtered,
+                    currentTrackId,
+                    syncedPaths: selectedDeviceId != null ? syncedPaths : null,
+                    onPlay: playTrack,
+                    onRate: rateTrack,
                   }}
-                </List>
+                />
               )}
             </div>
             </div>
