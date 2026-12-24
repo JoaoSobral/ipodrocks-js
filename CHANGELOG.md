@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### 🐛 Fixes
+
+- Scanning a library folder no longer removes the tracks of another folder whose path starts with the same characters (`Music` and `Music2`).
+
 ## [3.3.1] — 2026-12
 
 ### ✨ Changes
