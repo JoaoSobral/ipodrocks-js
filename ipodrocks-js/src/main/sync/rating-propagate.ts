@@ -28,7 +28,7 @@ import type { DeviceFs } from "../devices/fs/device-fs";
 import {
   beginIndexBackupRun,
   writeRating,
-  writeRatingOn,
+  writeRatingsOn,
 } from "../rockbox/tagcache-index";
 import { computeRatingPropagations, markRatingsPropagated } from "./rating-merge";
 
@@ -230,10 +230,9 @@ export async function propagateRatingsForDevice(
 /**
  * {@link propagateRatingsToDevice} for a device reached through a `DeviceFs`.
  *
- * The writes are issued one at a time rather than in parallel, deliberately:
- * they all patch the same file, and Chrome's `createWritable()` rewrites it
- * wholesale rather than seeking, so two overlapping writes would lose one of
- * them in a file that carries no checksum.
+ * Every write goes out in one patch: they all touch the same file, and Chrome's
+ * `createWritable()` rewrites it wholesale each time. If that patch fails,
+ * nothing is marked as pushed and the next sync sends them all again.
  */
 export async function propagateRatingsToDeviceOn(
   db: Database.Database,
@@ -251,17 +250,16 @@ export async function propagateRatingsToDeviceOn(
 
   const pushed: number[] = [];
 
-  for (const { trackId, idxId, rating } of writes) {
-    try {
-      recordOutcome(
-        report,
-        pushed,
-        trackId,
-        await writeRatingOn(deviceFs, mountPath, idxId, rating)
-      );
-    } catch (err) {
-      noteFailure(report, trackId, err);
-    }
+  try {
+    const outcomes = await writeRatingsOn(deviceFs, mountPath, writes);
+    outcomes.forEach((outcome, i) => {
+      const { trackId } = writes[i];
+      if (outcome instanceof Error) noteFailure(report, trackId, outcome);
+      else recordOutcome(report, pushed, trackId, outcome);
+    });
+  } catch (err) {
+    report.failed += writes.length;
+    console.error(`[rating-propagate] could not write ${writes.length} rating(s):`, err);
   }
 
   if (pushed.length > 0) markRatingsPropagated(db, deviceId, pushed);

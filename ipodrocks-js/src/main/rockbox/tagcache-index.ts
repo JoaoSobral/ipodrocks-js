@@ -406,15 +406,14 @@ export function backupIndexOnce(mountPath: string): void {
  */
 async function backupIndexOnceOn(
   deviceFs: DeviceFs,
-  mountPath: string
+  mountPath: string,
+  contents: Uint8Array
 ): Promise<void> {
   const key = path.resolve(mountPath);
   if (backedUp.has(key)) return;
 
-  const src = indexPath(mountPath);
-  if (!(await deviceFs.exists(src))) return;
   try {
-    await deviceFs.writeFile(src + BACKUP_SUFFIX, await deviceFs.readFile(src));
+    await deviceFs.writeFile(indexPath(mountPath) + BACKUP_SUFFIX, contents);
     backedUp.add(key);
   } catch (err) {
     console.error("[tagcache-index] failed to back up index:", err);
@@ -501,54 +500,71 @@ export function writeRating(
   }
 }
 
+/** One rating to put into the index, by its position there. */
+export interface RatingWrite {
+  idxId: number;
+  rating: number;
+}
+
 /**
- * {@link writeRating} for a device reached through a `DeviceFs`.
+ * {@link writeRating} for a device reached through a `DeviceFs`, for a whole
+ * sync's ratings at once.
  *
- * Byte-for-byte the same decision — {@link planRatingProbe} and
- * {@link planRatingEdits} are the whole of it, and are shared — over two
- * batched reads and one `patch`. That shape is why they were split out in the
- * first place: locally it saves a couple of syscalls, and here it is the
- * difference between three round trips and a dozen.
+ * One read of the index, one backup, one `patch`. A browser rewrites the entire
+ * file for every `patch`, so a call per rating made 500 ratings cost 500 copies
+ * of a multi-megabyte index. The decision per record is the same as the local
+ * path's: {@link planRatingProbe} and {@link planRatingEdits} are shared.
  *
- * Kept beside the local version rather than replacing it, because making
- * `writeRating` async infects `propagateRatingsToDevice` and with it
- * `regressions/rating-propagation-gap.test.ts`, which pins issue #138.
+ * The result lines up with `writes`. An `Error` is that one record's own
+ * problem and leaves the rest alone. A read, backup or patch that fails rejects:
+ * nothing may then be counted as written.
  */
-export async function writeRatingOn(
+export async function writeRatingsOn(
   deviceFs: DeviceFs,
   mountPath: string,
-  idxId: number,
-  rating: number
-): Promise<RatingWriteResult> {
-  if (!Number.isInteger(rating) || rating < 0 || rating > 10) {
-    throw new RangeError(`invalid Rockbox rating: ${rating}`);
-  }
+  writes: readonly RatingWrite[]
+): Promise<(RatingWriteResult | Error)[]> {
+  if (writes.length === 0) return [];
+  const unavailable = () => writes.map((): RatingWriteResult => "unavailable");
 
   const idxFile = indexPath(mountPath);
   const stat = await deviceFs.stat(idxFile);
-  if (!stat || stat.isDirectory) return "unavailable";
+  if (!stat || stat.isDirectory) return unavailable();
 
-  const headerBuf = await deviceFs.readRange(idxFile, 0, MASTER_HEADER_SIZE);
-  const header = decodeMasterHeader(headerBuf, stat.size);
+  const original = await deviceFs.readFile(idxFile);
+  const header = decodeMasterHeader(original.subarray(0, MASTER_HEADER_SIZE), original.length);
 
   // Never write into a database Rockbox is still updating.
-  if (header.dirty !== 0) return "unavailable";
+  if (header.dirty !== 0) return unavailable();
 
-  const probe = planRatingProbe(header, idxId);
-  const [ratingWord, flagWord] = await Promise.all([
-    deviceFs.readRange(idxFile, probe.ratingAt, 4),
-    deviceFs.readRange(idxFile, probe.flagAt, 4),
-  ]);
+  // Edits land in a copy as they are planned, so two writes to one record see
+  // each other exactly as they would have one at a time.
+  const working = Buffer.from(original);
+  const edits: { offset: number; bytes: Buffer }[] = [];
+  const results = writes.map(({ idxId, rating }): RatingWriteResult | Error => {
+    try {
+      if (!Number.isInteger(rating) || rating < 0 || rating > 10) {
+        throw new RangeError(`invalid Rockbox rating: ${rating}`);
+      }
+      const probe = planRatingProbe(header, idxId);
+      const planned = planRatingEdits(header, probe, rating, {
+        ratingWord: working.subarray(probe.ratingAt, probe.ratingAt + 4),
+        flagWord: working.subarray(probe.flagAt, probe.flagAt + 4),
+      });
+      for (const edit of planned) {
+        edit.bytes.copy(working, edit.offset);
+        edits.push(edit);
+      }
+      return planned.length === 0 ? "unchanged" : "written";
+    } catch (err) {
+      return err instanceof Error ? err : new Error(String(err));
+    }
+  });
 
-  const edits = planRatingEdits(header, probe, rating, { ratingWord, flagWord });
-  if (edits.length === 0) return "unchanged";
-
-  // Back up only once we know a write is actually going to happen.
-  await backupIndexOnceOn(deviceFs, mountPath);
-
-  await deviceFs.patch(
-    idxFile,
-    edits.map((edit) => ({ offset: edit.offset, bytes: edit.bytes }))
-  );
-  return "written";
+  if (edits.length > 0) {
+    // Back up only once we know a write is actually going to happen.
+    await backupIndexOnceOn(deviceFs, mountPath, original);
+    await deviceFs.patch(idxFile, edits);
+  }
+  return results;
 }

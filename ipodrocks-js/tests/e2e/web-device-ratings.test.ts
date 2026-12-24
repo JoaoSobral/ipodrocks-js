@@ -357,6 +357,31 @@ test("a rating set in the library is patched into the device's index", async ({
   expect(changed.length).toBeGreaterThan(0);
 });
 
+test("several ratings set at once all reach the index in one sync", async ({ page }) => {
+  const idxByTitle = await attachDeviceWithRuntime(page, {});
+  await runSync(page);
+
+  const wanted: Record<string, number> = { One: 3, Two: 5, Three: 9 };
+  const tracks = await libraryTracks(page);
+  for (const [title, rating] of Object.entries(wanted)) {
+    await page.evaluate(
+      async (args: { id: number; rating: number }) =>
+        (
+          window as unknown as {
+            api: { invoke(c: string, ...a: unknown[]): Promise<unknown> };
+          }
+        ).api.invoke("ratings:setTrackRating", args.id, args.rating),
+      { id: tracks.find((t) => t.title === title)!.id, rating }
+    );
+  }
+  expect((await runSync(page)).errors).toBe(0);
+
+  const after = await readIndexBytes(page);
+  for (const [title, rating] of Object.entries(wanted)) {
+    expect(after.readInt32LE(ratingOffset(idxByTitle.get(title)!)), title).toBe(rating);
+  }
+});
+
 test("the index is backed up before the first write, and only then", async ({
   page,
 }) => {
