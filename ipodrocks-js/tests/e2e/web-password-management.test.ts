@@ -203,6 +203,28 @@ test("the owner resets a guest's password; the guest cannot reset anyone's", asy
   await guest.dispose();
 });
 
+test("Rocksy refuses a password, even from the owner", async ({ request }) => {
+  await signIn(request);
+  const guestId = (await identities(request)).find((i) => i.subject === GUEST)!.id;
+  for (const [tool, args] of [
+    ["web_server_set_password", { identity_id: guestId, password: "a-password-typed-in-chat" }],
+    [
+      "web_server_allow_identity",
+      { provider: "local", subject: "e2e-chat-account", password: "a-password-typed-in-chat" },
+    ],
+  ] as const) {
+    const res = await invoke<{ reply?: string; error?: string }>(request, "assistant:confirmAction", {
+      toolCallId: "e2e",
+      tool,
+      args,
+      summary: "Password through chat",
+    });
+    expect(`${res.reply ?? ""}${res.error ?? ""}`, tool).toMatch(/failed.*never handled in chat/i);
+  }
+  expect((await identities(request)).some((i) => i.subject === "e2e-chat-account")).toBe(false);
+  expect(await loginStatus(GUEST, GUEST_RESET)).toBe(200);
+});
+
 test("a web caller cannot create an owner through the desktop's claim channel", async ({
   request,
 }) => {

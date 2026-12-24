@@ -300,16 +300,19 @@ ten allowlist tools, including the mutation where the gate is removed) and
 `tests/e2e/web-identities.test.ts` (the channels over a real daemon, with a
 signed-in non-owner as the attacker and an ordinary channel as the control).
 
-## Passwords: one writer, four front doors
+## Passwords: one writer, three front doors
 
 A local account's password is changed in exactly one place,
 `resetLocalPassword()` (`server/auth/password-reset.ts`). Settings and
-`server:setPassword` (owner), Rocksy's `web_server_set_password` (owner),
+`server:setPassword` (owner),
 `POST /api/auth/local/password` (any local user, for their own) and the two
 headless recovery paths all call it. It refuses a provider identity (giving a
 Google account a hash would be a second way into it) and signs out every
 *other* session of the account.
 
+- **No Rocksy tool takes a password.** Chats are stored and sent to the AI
+  provider. `web_server_set_password` only says where to go, and
+  `web_server_allow_identity` refuses `local`.
 - **Adding never updates.** `addNewLocalAccount()` (`identities.ts`) is what
   every "add a local account" path calls, and it refuses an existing username.
   `createLocalAccount()` goes through `addIdentity()`, which *upserts*. Wired

@@ -183,6 +183,29 @@ describe.skipIf(!canRunDbTests)("hybrid devices over IPC", () => {
     expect(common.deviceOwnerBlock(GUEST, d.id)).toMatch(/owner/i);
   });
 
+  it("a guest cannot hide the sync warning on the server's own player", async () => {
+    const d = await addLocal("Warned");
+    const hidden = async () =>
+      (await call<{ hideOrphanWarning?: boolean } | null>("sync:getDevicePreferences", undefined, d.id))
+        ?.hideOrphanWarning ?? false;
+
+    const plain = await call<{ error?: string }>("sync:setOrphanWarningHidden", GUEST, d.id, true);
+    expect(plain.error).toBeTruthy();
+    expect(await hidden()).toBe(false);
+
+    // Hybrid: the server owner's from a browser, still not a guest's.
+    await call("device:setConnections", undefined, d.id, { remote: true });
+    const hybridGuest = await call<{ error?: string }>("sync:setOrphanWarningHidden", GUEST, d.id, true);
+    expect(hybridGuest.error).toMatch(/owner/i);
+    expect(await hidden()).toBe(false);
+    expect(await call("sync:setOrphanWarningHidden", OWNER, d.id, true)).toEqual({ ok: true });
+    expect(await hidden()).toBe(true);
+
+    // The desktop app is unaffected.
+    expect(await call("sync:setOrphanWarningHidden", undefined, d.id, false)).toEqual({ ok: true });
+    expect(await hidden()).toBe(false);
+  });
+
   it("refuses a hybrid device without a USB identity, and keeps the one it has", async () => {
     const bare = await addLocal("No USB", false);
     const refused = await call<{ error?: string }>("device:setConnections", undefined, bare.id, { remote: true });

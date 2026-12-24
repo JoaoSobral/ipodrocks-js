@@ -235,8 +235,8 @@ export async function createLocalAccount(
 
 /**
  * Adds a *new* local account — the one implementation behind "Add account" in
- * Settings, `server:allowIdentity`, `POST /identities` and Rocksy's
- * `web_server_allow_identity`.
+ * Settings, `server:allowIdentity` and `POST /identities`. Rocksy has no way in:
+ * a password must not pass through a chat.
  *
  * Refuses a username that already exists. `addIdentity()` upserts, so going
  * straight to `createLocalAccount()` with an existing name silently replaced

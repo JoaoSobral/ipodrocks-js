@@ -2,6 +2,7 @@ import * as path from "path";
 import { handle as bridgeHandle } from "../host/bridge";
 import {
   safe,
+  blockWrongAdmin,
   blockWrongDeviceOwner,
   blockWrongLocality,
   getLibrary,
@@ -1272,9 +1273,14 @@ export function registerSyncHandlers(): void {
     "sync:setOrphanWarningHidden",
     safe("sync:setOrphanWarningHidden", async (event, deviceId: number, hidden: boolean) => {
       if (!Number.isInteger(deviceId) || deviceId <= 0) return { error: "Invalid device id" };
+      const device = getDevicesCore().getDeviceById(deviceId);
+      if (!device) return { error: "Device not found" };
+      // The ownership check alone passes for every device plugged into the
+      // server, so a guest could silence the warning on the owner's player.
+      const wrongAdmin = blockWrongAdmin(event, device.profile);
+      if (wrongAdmin) return wrongAdmin;
       const notYours = blockWrongDeviceOwner(event, deviceId);
       if (notYours) return notYours;
-      if (!getDevicesCore().getDeviceById(deviceId)) return { error: "Device not found" };
       setOrphanWarningHidden(getLibrary().getConnection(), deviceId, hidden === true);
       return { ok: true };
     })

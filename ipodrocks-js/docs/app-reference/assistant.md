@@ -30,7 +30,8 @@ owner and it says so and stops. Everything else is open to any allowed account,
 by design: an allowlisted person is a full user of the app.
 
 Rocksy will also never read a claim token, a password or a session id into the
-chat. It tells you where to find them instead.
+chat, and it does not accept passwords: the chat is stored and sent to the AI
+provider. It tells you where to find or set them instead.
 
 ### Examples
 

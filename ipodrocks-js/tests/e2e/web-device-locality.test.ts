@@ -101,6 +101,21 @@ test("a browser cannot sync a player attached to the server", async ({ request }
     // server's device tree.
     const check = await invoke<{ error?: string }>(request, "device:check", device.id);
     expect(check.error).toMatch(/plugged into the server/i);
+
+    // Nor may a browser silence the orphan-policy warning its owner relies on.
+    const hide = await invoke<{ error?: string }>(
+      request,
+      "sync:setOrphanWarningHidden",
+      device.id,
+      true
+    );
+    expect(hide.error).toBeTruthy();
+    const prefs = await invoke<{ hideOrphanWarning?: boolean } | null>(
+      request,
+      "sync:getDevicePreferences",
+      device.id
+    );
+    expect(prefs?.hideOrphanWarning ?? false).toBe(false);
   } finally {
     await removeDevice(request, device.id, "local");
   }
