@@ -1,11 +1,12 @@
 /**
- * Savant playlist engine — AI-driven playlist generation via OpenRouter LLM.
+ * Savant playlist engine — AI-driven playlist generation via the configured LLM.
  * Assembles context from library + playback stats, calls LLM, harmonic sequences, saves.
  */
 
 import Database from "better-sqlite3";
-import type { GenerateSavantResult, OpenRouterConfig, SavantIntent } from "../../shared/types";
-import { callOpenRouter, OpenRouterMessage } from "../llm/openRouterClient";
+import type { GenerateSavantResult, SavantIntent } from "../../shared/types";
+import type { AiConfig } from "../../shared/ai-providers";
+import { chat, LlmMessage } from "../llm/client";
 import { getSavantPlaylistContext } from "./moodChat";
 import { harmonicSequence, SequencerTrack } from "./harmonicSequencer";
 
@@ -236,7 +237,7 @@ async function assembleSavantContext(
 function buildSavantPrompt(
   ctx: SavantContext,
   db: Database.Database
-): OpenRouterMessage[] {
+): LlmMessage[] {
   const system = `You are a music curator AI for a personal music player app (like Apple Genius).
 You have access to the user's library and listening history.
 Your job is to select tracks that match the user's stated mood and intent.
@@ -321,21 +322,28 @@ Respond with this exact JSON structure:
   ];
 }
 
-function parseLLMResponse(raw: string): SavantLLMResponse {
-  const cleaned = raw.replace(/```json\n?|\n?```/g, "").trim();
-  const parsed = JSON.parse(cleaned) as {
-    selectedTrackIds?: unknown;
-    playlistName?: string;
-    reasoning?: string;
-  };
+/**
+ * Not every provider has a JSON mode, so the object may arrive in a code fence
+ * or with a sentence either side of it.
+ */
+export function parseLLMResponse(raw: string): SavantLLMResponse {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  let parsed: { selectedTrackIds?: unknown; playlistName?: string; reasoning?: string };
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1)) as typeof parsed;
+  } catch {
+    throw new Error("The model did not answer with a track list. Please try again, or try another model.");
+  }
 
   if (!Array.isArray(parsed.selectedTrackIds)) {
     throw new Error("Invalid LLM response: missing selectedTrackIds array");
   }
 
-  const selectedTrackIds = (parsed.selectedTrackIds as unknown[]).filter(
-    (id): id is number => typeof id === "number"
-  );
+  // Small models tend to quote the ids.
+  const selectedTrackIds = (parsed.selectedTrackIds as unknown[])
+    .map((id) => (typeof id === "string" && id.trim() !== "" ? Number(id) : id))
+    .filter((id): id is number => typeof id === "number" && Number.isInteger(id));
 
   return {
     selectedTrackIds,
@@ -346,7 +354,7 @@ function parseLLMResponse(raw: string): SavantLLMResponse {
 
 export async function generateSavantPlaylist(
   intent: SavantIntent,
-  config: OpenRouterConfig,
+  config: AiConfig,
   db: Database.Database,
   createSavantPlaylist: (
     name: string,
@@ -361,7 +369,7 @@ export async function generateSavantPlaylist(
   }
 
   const messages = buildSavantPrompt(context, db);
-  const raw = await callOpenRouter(messages, config, true);
+  const raw = await chat(messages, config, true);
   const llmResult = parseLLMResponse(raw);
 
   const validIds = new Set(context.candidateTracks.map((t) => t.id));

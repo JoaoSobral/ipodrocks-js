@@ -3,7 +3,7 @@ import {
   startSavantPlaylistChat,
   sendSavantPlaylistChatTurn,
   skipSavantPlaylistChat,
-  getOpenRouterConfig,
+  getAiSettings,
   type SavantPlaylistIntent,
 } from "../../ipc/api";
 import { Button } from "../common/Button";
@@ -34,13 +34,13 @@ export function SavantInlineChat({
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
   useEffect(() => {
-    getOpenRouterConfig().then((c) => setHasApiKey(!!c?.apiKey?.trim()));
+    getAiSettings().then((s) => setAiConfigured(s.configured));
   }, []);
 
   useEffect(() => {
@@ -111,10 +111,10 @@ export function SavantInlineChat({
     onIntentClear();
   }, [sessionId, onIntentClear]);
 
-  if (hasApiKey === false) {
+  if (aiConfigured === false) {
     return (
       <p className="text-xs text-muted-foreground">
-        Add your OpenRouter API key in Settings to use the Savant chat.
+        Choose an AI provider in Settings to use the Savant chat.
       </p>
     );
   }

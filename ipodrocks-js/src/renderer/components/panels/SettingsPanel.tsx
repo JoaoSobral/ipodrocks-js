@@ -5,9 +5,6 @@ import { Input } from "../common/Input";
 import { Card } from "../common/Card";
 import { Switch } from "../common/Switch";
 import {
-  getOpenRouterConfig,
-  setOpenRouterConfig,
-  testOpenRouterConnection,
   checkSavantKeyData,
   getHarmonicPrefs,
   setHarmonicPrefs,
@@ -21,7 +18,8 @@ import {
   podcastRefreshAllForNewFolder,
   podcastSearch,
 } from "../../ipc/api";
-import type { OpenRouterConfig, SavantKeyData, PodcastSettings } from "../../ipc/api";
+import type { SavantKeyData, PodcastSettings } from "../../ipc/api";
+import { AiProviderCard, useAiProviderForm } from "./AiProviderCard";
 import { WebServerCard } from "./WebServerCard";
 import { SignInMethodsCard } from "./SignInMethodsCard";
 import { isWebMode } from "../../ipc/web-transport";
@@ -43,16 +41,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; hint: string }[] = [
 ];
 
 export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("anthropic/claude-sonnet-4.6");
-  const [hasStoredKey, setHasStoredKey] = useState(false);
-  const [testStatus, setTestStatus] = useState<
-    "idle" | "testing" | "ok" | "error"
-  >("idle");
-  // What was tested when testStatus became "ok": a freshly typed key (needs
-  // Save to persist) or the already-stored key.
-  const [testedSource, setTestedSource] = useState<"new" | "stored" | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
+  const aiForm = useAiProviderForm(open);
   const [keyData, setKeyData] = useState<SavantKeyData | null>(null);
   const [saving, setSaving] = useState(false);
   // Kept while the app runs, so reopening Settings returns to the same section.
@@ -87,8 +76,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     if (!open) return;
     let cancelled = false;
     (async () => {
-      const [config, data, harmonic, ratingPrefs, podcastCfg, libraryPrefs] = await Promise.all([
-        getOpenRouterConfig(),
+      const [data, harmonic, ratingPrefs, podcastCfg, libraryPrefs] = await Promise.all([
         checkSavantKeyData(),
         getHarmonicPrefs(),
         getRatingPrefs(),
@@ -96,9 +84,6 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
         getLibraryPrefs(),
       ]);
       if (!cancelled) {
-        setApiKey(config?.apiKey ?? "");
-        setModel(config?.model ?? "anthropic/claude-sonnet-4.6");
-        setHasStoredKey(!!config?.apiKey);
         setKeyData(data);
         setScanHarmonicData(harmonic.scanHarmonicData ?? true);
         setBackfillPercent(harmonic.backfillPercent ?? 100);
@@ -118,9 +103,6 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
         // SettingsPanel is mounted unconditionally (App.tsx), so its state
         // survives close→reopen. Clear stale test results so a previous
         // "Connected" badge doesn't sit next to a freshly-loaded form.
-        setTestStatus("idle");
-        setTestError(null);
-        setTestedSource(null);
         setSaveError(null);
         setPodcastTestStatus("idle");
         setPodcastTestError(null);
@@ -130,44 +112,6 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       cancelled = true;
     };
   }, [open]);
-
-  async function handleTest() {
-    const trimmed = apiKey.trim();
-    const isNewKey = !!trimmed && !apiKey.includes("•");
-    // If the field is empty (or only contains mask chars) and nothing is
-    // stored on disk, there is nothing to test. Block before the IPC so the
-    // user gets a clear, immediate error instead of the generic server one.
-    if (!isNewKey && !hasStoredKey) {
-      setTestStatus("error");
-      setTestError("Enter an API key first");
-      setTestedSource(null);
-      return;
-    }
-    setTestStatus("testing");
-    setTestError(null);
-    setTestedSource(null);
-    try {
-      // If apiKey contains the mask char it is the server-returned placeholder;
-      // pass null so the main process uses the stored key directly.
-      const configToTest = isNewKey
-        ? {
-            apiKey: trimmed,
-            model: model.trim() || "anthropic/claude-sonnet-4.6",
-          }
-        : null;
-      const result = await testOpenRouterConnection(configToTest);
-      if (result.ok) {
-        setTestStatus("ok");
-        setTestedSource(isNewKey ? "new" : "stored");
-      } else {
-        setTestStatus("error");
-        setTestError(result.error ?? "Connection failed");
-      }
-    } catch (err) {
-      setTestStatus("error");
-      setTestError(err instanceof Error ? err.message : String(err));
-    }
-  }
 
   async function handleSave() {
     setSaving(true);
@@ -180,12 +124,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       }
     };
     try {
-      const modelId = model.trim() || "anthropic/claude-sonnet-4.6";
-      const config: OpenRouterConfig = {
-        apiKey: apiKey.trim(),
-        model: modelId,
-      };
-      note(await setOpenRouterConfig(apiKey.trim() ? config : null));
+      note(await aiForm.save());
       note(await setHarmonicPrefs({
         scanHarmonicData,
         backfillPercent: Math.min(100, Math.max(1, backfillPercent)),
@@ -297,84 +236,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
             hidden={tab !== "general"}
             className="space-y-5"
           >
-            <Card
-              title="OpenRouter API"
-              subtitle="Connect to AI models via OpenRouter for Savant playlists."
-            >
-              <div className="space-y-4">
-                <Input
-                  label="API Key"
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    if (testStatus !== "idle") {
-                      setTestStatus("idle");
-                      setTestError(null);
-                      setTestedSource(null);
-                    }
-                  }}
-                  placeholder="sk-or-v1-..."
-                />
-                <Input
-                  label="Model"
-                  value={model}
-                  onChange={(e) => {
-                    setModel(e.target.value);
-                    if (testStatus !== "idle") {
-                      setTestStatus("idle");
-                      setTestError(null);
-                      setTestedSource(null);
-                    }
-                  }}
-                  placeholder="anthropic/claude-sonnet-4.6"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Get your API key at{" "}
-                  <a
-                    href="https://openrouter.ai/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary hover:underline"
-                  >
-                    openrouter.ai
-                  </a>
-                  . Model ID from{" "}
-                  <a
-                    href="https://openrouter.ai/models?fmt=cards&input_modalities=text&output_modalities=text"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary hover:underline"
-                  >
-                    openrouter.ai/models
-                  </a>
-                  .
-                </p>
-                <div className="flex items-center gap-3 pt-1">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={testStatus === "testing"}
-                    onClick={handleTest}
-                  >
-                    {testStatus === "testing" ? "Testing…" : "Test Connection"}
-                  </Button>
-                  {testStatus === "ok" && testedSource === "new" && (
-                    <span className="text-xs text-success">
-                      Connected — click Save to persist this key
-                    </span>
-                  )}
-                  {testStatus === "ok" && testedSource === "stored" && (
-                    <span className="text-xs text-success">
-                      Connected (using stored key)
-                    </span>
-                  )}
-                  {testStatus === "error" && testError && (
-                    <span className="text-xs text-destructive">{testError}</span>
-                  )}
-                </div>
-              </div>
-            </Card>
+            <AiProviderCard key={String(open)} form={aiForm} />
           </div>
           <div
             role="tabpanel"

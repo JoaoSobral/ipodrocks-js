@@ -23,7 +23,6 @@ import type {
   ShadowLibrary,
   ShadowBuildProgress,
   SavantIntent,
-  OpenRouterConfig,
   SavantKeyData,
   GenerateSavantResult,
   RatingConflict,
@@ -37,6 +36,7 @@ import type {
   PodcastFeedPreview,
   DiskSpace,
 } from "@shared/types";
+import type { AiConfigInput, AiModel, AiSettings } from "@shared/ai-providers";
 import { isWebMode } from "./web-transport";
 
 export type {
@@ -69,7 +69,6 @@ export type {
   ShadowLibrary,
   ShadowBuildProgress,
   SavantIntent,
-  OpenRouterConfig,
   SavantKeyData,
   GenerateSavantResult,
 };
@@ -988,38 +987,38 @@ export async function clearAssistantHistory(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Settings (OpenRouter)
+// Settings (AI provider)
 // ---------------------------------------------------------------------------
 
-export async function getOpenRouterConfig(): Promise<OpenRouterConfig | null> {
-  return window.api.invoke("settings:getOpenRouterConfig") as Promise<
-    OpenRouterConfig | null
-  >;
+export async function getAiSettings(): Promise<AiSettings> {
+  return window.api.invoke("settings:getAiSettings") as Promise<AiSettings>;
 }
 
 /** Resolves to `{ error }` when the server refuses — the `settings:*` setters
  *  are owner-only over the web, since they write server-wide prefs. */
 export type SettingsWriteResult = void | { error: string };
 
-export async function setOpenRouterConfig(
-  config: OpenRouterConfig | null
-): Promise<SettingsWriteResult> {
-  return window.api.invoke("settings:setOpenRouterConfig", config) as Promise<
-    SettingsWriteResult
-  >;
+/** Fired after a save, so an open chat learns that AI was switched on or off. */
+export const AI_SETTINGS_CHANGED = "ipodrocks:ai-settings-changed";
+
+export async function setAiConfig(input: AiConfigInput): Promise<SettingsWriteResult> {
+  const result = (await window.api.invoke("settings:setAiConfig", input)) as SettingsWriteResult;
+  window.dispatchEvent(new Event(AI_SETTINGS_CHANGED));
+  return result;
 }
 
-export async function testOpenRouterConnection(config?: {
-  apiKey: string;
-  model: string;
-} | null): Promise<{
-  ok: boolean;
-  error?: string;
-}> {
-  return window.api.invoke("settings:testOpenRouter", config) as Promise<{
-    ok: boolean;
-    error?: string;
-  }>;
+export async function testAiConnection(
+  input: AiConfigInput
+): Promise<{ ok: boolean; error?: string }> {
+  return window.api.invoke("settings:testAi", input) as Promise<{ ok: boolean; error?: string }>;
+}
+
+export async function listAiModels(
+  input: AiConfigInput
+): Promise<{ models: AiModel[] } | { error: string }> {
+  return window.api.invoke("settings:listAiModels", input) as Promise<
+    { models: AiModel[] } | { error: string }
+  >;
 }
 
 export interface HarmonicPrefs {

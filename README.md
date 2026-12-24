@@ -150,8 +150,9 @@ If you really like iPodRocks and want to keep it caffeinated, you can buy me a c
 ### Optional: the AI extras
 
 **Nothing above needs these, and nothing below does either.** Both want an
-[OpenRouter](https://openrouter.ai/keys) API key, which you pay for and provide.
-Leave the key blank and the rest of iPodRocks is unaffected — every playlist
+AI provider of your choice: OpenRouter, Anthropic, OpenAI, Hugging Face, or a
+local model through Ollama or any OpenAI-compatible server, which needs no
+account. Leave it unset and the rest of iPodRocks is unaffected — every playlist
 type except Savant, every sync, every device feature works exactly the same.
 
 - **Savant playlists** — Describe a mood in plain English and get a playlist
@@ -205,9 +206,9 @@ npm run preview    # run in production mode
 
 FFmpeg is bundled automatically. No separate installation is required.
 
-#### OpenRouter API key
+#### AI provider
 
-Required for Savant playlists and the Assistant chat. Get your API key at [openrouter.ai/keys](https://openrouter.ai/keys), then add it in **Settings** → OpenRouter. You can test the connection before saving.
+Required only for Savant playlists and Rocksy. Choose one in **Settings** → General → AI provider: OpenRouter, Anthropic, OpenAI or Hugging Face with an API key, or Ollama or any OpenAI-compatible server without one. You can test the connection before saving.
 
 #### Musepack (mpcenc)
 
@@ -372,7 +373,7 @@ and no browser grants folder access on an insecure origin.
 - **Classic** — Hand-picked: tick the songs you want, in the order you want them (max 500). Search and filter by artist/album/genre without losing your selection. The only playlist type you can edit afterwards
 - **Smart** — Rule-based (genre, artist, album) with track limits, multi-select 3-column builder, and a `top_rated` strategy for 4★+ tracks
 - **Genius** — From Rockbox's runtime data; import from the device first. Includes `top_rated` and `hidden_gems`, which work without any play history
-- **Savant** — AI-generated from mood (requires OpenRouter API key in Settings); rating-aware curation
+- **Savant** — AI-generated from mood (requires an AI provider in Settings); rating-aware curation
 - **Tagnavi mode** — Enable "Rockbox smart playlists (tagnavi)" on a device to sync Smart playlists as live, auto-updating Rockbox tagtree entries instead of static `.m3u` files
 - **Via Rocksy** — Ask the chat to create a playlist in plain English. Name specific songs and Rocksy looks each one up and builds a Classic playlist; describe genres or history and it builds a Smart or Genius one. It can edit Classic playlists too
 - **Automatic upkeep** — Deleted songs are removed from every playlist on the next library scan, and Smart playlists are re-resolved from their rules. Manual Repair, Rebuild (Smart), and the sync gate's "Repair all & continue" are still available
@@ -405,7 +406,7 @@ and no browser grants folder access on an insecure origin.
 
 ### Settings
 
-- **OpenRouter API key** — required for AI features (Savant playlists and Rocksy). Add your key and test the connection before saving.
+- **AI provider** — required for AI features (Savant playlists and Rocksy): OpenRouter, Anthropic, OpenAI, Hugging Face, Ollama, or any OpenAI-compatible server.
 - **Harmonic analysis** — configure key/BPM detection from tags or audio analysis
 
 ---

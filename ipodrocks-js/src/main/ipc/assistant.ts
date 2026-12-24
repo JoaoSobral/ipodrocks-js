@@ -2,9 +2,10 @@ import { handle as bridgeHandle, type HandlerContext } from "../host/bridge";
 import { callerSubject } from "../../server/auth/sessions";
 import { getUserDataPath } from "../host";
 import { safe, getLibrary, getPlaylistCore, getDevicesCore } from "./common";
-import { checkRateLimit } from "../llm/openRouterClient";
+import { checkRateLimit } from "../llm/client";
 import {
-  getOpenRouterConfig,
+  AI_NOT_CONFIGURED,
+  getAiConfig,
   getPodcastIndexConfig,
   getAutoPodcastSettings,
 } from "../utils/prefs";
@@ -58,9 +59,9 @@ export function registerAssistantHandlers(): void {
       // F4: Rate limit LLM calls
       if (!checkRateLimit("assistant:chat"))
         return { error: "Rate limit exceeded. Please wait before sending another message." };
-      const config = getOpenRouterConfig();
-      if (!config?.apiKey?.trim())
-        return { error: "OpenRouter API key not configured" };
+      const config = getAiConfig();
+      if (!config)
+        return { error: AI_NOT_CONFIGURED };
       // Whose conversation this is. Null over Electron IPC, which has no
       // identity and is the machine holding the database — and *only* there:
       // `callerSubject()` throws for a web caller it cannot name rather than

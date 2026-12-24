@@ -85,7 +85,7 @@ export default defineConfig({
               items: [
                 { text: "Overview", link: "/app-reference/settings" },
                 {
-                  text: "OpenRouter API",
+                  text: "AI provider",
                   link: "/app-reference/settings-openrouter",
                 },
                 {

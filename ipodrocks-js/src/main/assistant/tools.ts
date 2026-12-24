@@ -26,7 +26,7 @@ import {
   saveDeviceSyncPreferences,
   setOrphanWarningHidden,
 } from "../sync/device-sync-preferences";
-import type { ToolDefinition } from "../llm/openRouterClient";
+import type { ToolDefinition } from "../llm/client";
 import {
   listSubscriptions,
   subscribe as podcastSubscribe,
@@ -62,7 +62,11 @@ import {
   setLibraryPrefs,
   getHarmonicPrefs,
   setHarmonicPrefs,
+  getAiSettings,
+  resolveAiConfig,
+  setAiConfig,
 } from "../utils/prefs";
+import { AI_PROVIDERS, AI_PROVIDER_INFO, isAiProvider } from "../../shared/ai-providers";
 import type { HandlerSender } from "../host/bridge";
 import { PROVIDERS, isProvider } from "../../shared/auth-providers";
 import { listDocsPages, readDocsPage, searchDocs } from "./appDocsSearch";
@@ -708,6 +712,89 @@ const library_set_harmonic_analysis: AiTool = {
       tracksWithKeyData: cov.keyed ?? 0,
       musicTracks: cov.total,
     };
+  },
+};
+
+/** Settings → General → AI provider, without ever showing a key. */
+const ai_provider_status: AiTool = {
+  name: "ai_provider_status",
+  description:
+    "Report which AI provider and model power Rocksy and Savant (Settings → General → AI provider), and which other providers are already set up. Providers: openrouter, anthropic, openai, huggingface, ollama (local), custom (any OpenAI-compatible server). Never returns a key. On a shared server only the owner sees the details.",
+  parameters: { type: "object", properties: {}, required: [] },
+  kind: "read",
+  summarize: () => "Check the AI provider settings",
+  async run(_args, ctx) {
+    const { provider, configured, providers } = getAiSettings();
+    // The same answer `settings:getAiSettings` gives a guest.
+    if (await ownerGate(ctx)) return { configured };
+    return {
+      configured,
+      provider,
+      providers: AI_PROVIDERS.map((id) => ({
+        id,
+        label: AI_PROVIDER_INFO[id].label,
+        hasKey: providers[id].apiKey !== "",
+        needsKey: AI_PROVIDER_INFO[id].needsKey,
+        model: providers[id].model || null,
+        ...(AI_PROVIDER_INFO[id].urlEditable ? { url: providers[id].baseUrl || null } : {}),
+        ...(providers[id].contextSize ? { contextSize: providers[id].contextSize } : {}),
+      })),
+    };
+  },
+};
+
+const ai_provider_configure: AiTool = {
+  name: "ai_provider_configure",
+  description:
+    "Switch the AI provider or model that powers Rocksy and Savant, or change the URL or context size of a local one. It cannot take an API key: chat history is stored, so keys are typed in Settings → General → AI provider only. Call ai_provider_status first.",
+  parameters: {
+    type: "object",
+    properties: {
+      provider: {
+        type: "string",
+        enum: [...AI_PROVIDERS],
+        description: "The provider to use. Omit to keep the current one.",
+      },
+      model: { type: "string", description: "The model ID, exactly as the provider spells it." },
+      base_url: { type: "string", description: "API URL. Only for ollama and custom." },
+      context_size: { type: "number", description: "Context size in tokens. Only for ollama." },
+    },
+    required: [],
+  },
+  // It decides which server receives the library details and every message.
+  kind: "write-destructive",
+  summarize: (a) =>
+    `Change the AI settings (${
+      [
+        a.provider && `provider ${String(a.provider)}`,
+        a.model && `model ${String(a.model)}`,
+        a.base_url && `URL ${String(a.base_url)}`,
+        a.context_size && `context size ${String(a.context_size)}`,
+      ]
+        .filter(Boolean)
+        .join(", ") || "no changes"
+    })`,
+  async run(args, ctx) {
+    const { OWNER_ONLY_SETTINGS_MESSAGE } = await import("../../server/auth/sessions");
+    const denied = await ownerGate(ctx, OWNER_ONLY_SETTINGS_MESSAGE);
+    if (denied) return denied;
+    const provider = args.provider ?? getAiSettings().provider;
+    if (!isAiProvider(provider)) return { error: `provider must be one of: ${AI_PROVIDERS.join(", ")}` };
+    const info = AI_PROVIDER_INFO[provider];
+    // No apiKey is passed on, whatever the arguments hold: the stored one is
+    // kept, and resolveAiConfig refuses to take it to another server.
+    const config = resolveAiConfig({
+      provider,
+      ...(typeof args.model === "string" ? { model: args.model } : {}),
+      ...(typeof args.base_url === "string" ? { baseUrl: args.base_url } : {}),
+      ...(args.context_size !== undefined ? { contextSize: Number(args.context_size) } : {}),
+    });
+    if (info.needsKey && !config.apiKey) {
+      return { error: `${info.label} has no API key yet. Add it in Settings, General, AI provider.` };
+    }
+    if (!config.model) return { error: `Name a model for ${info.label}.` };
+    setAiConfig(config);
+    return { ok: true, provider, model: config.model };
   },
 };
 
@@ -2811,6 +2898,8 @@ const audiobook_unsubscribe: AiTool = {
 
 export const AI_TOOLS: AiTool[] = [
   app_docs_search,
+  ai_provider_status,
+  ai_provider_configure,
   library_search_tracks,
   library_list_albums,
   library_list_artists,

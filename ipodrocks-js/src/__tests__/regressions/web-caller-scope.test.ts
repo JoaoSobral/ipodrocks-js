@@ -16,9 +16,9 @@
  *    cannot disagree in the first place.
  *
  * 2. **`settings:*` wrote server-wide prefs for anyone.** Any allowlisted guest
- *    could replace the OpenRouter key with their own and have the owner's Rocksy
+ *    could replace the AI key with their own and have the owner's Rocksy
  *    traffic sent to an account they read. Every setter is owner-gated now, and
- *    a guest's copy of the OpenRouter config says only whether a key exists.
+ *    a guest's copy of the AI settings says only whether AI is configured.
  *
  * `tests/e2e/web-guest-settings.test.ts` drives the settings half over a real
  * daemon. The race half cannot be driven there deterministically, which is why
@@ -161,7 +161,8 @@ describe.skipIf(!canRunDbTests)("the assistant channels fail closed for an unnam
   it("chat refuses before reading or writing any history", async () => {
     // A key has to be configured, or the handler returns earlier for a
     // different reason and the test proves nothing. Set over Electron IPC.
-    await session.invoke("settings:setOpenRouterConfig", {
+    await session.invoke("settings:setAiConfig", {
+      provider: "openrouter",
       apiKey: "sk-or-test-key-not-real",
       model: "test/model",
     });
@@ -214,7 +215,8 @@ describe("server-wide settings are owner-only over the web", () => {
     guestSid = "sid-guest";
     putSession(ownerSid, owner.id);
     putSession(guestSid, guest.id);
-    await session.invoke("settings:setOpenRouterConfig", {
+    await session.invoke("settings:setAiConfig", {
+      provider: "openrouter",
       apiKey: "sk-or-owner-secret-1234",
       model: "owner/model",
     });
@@ -224,15 +226,15 @@ describe("server-wide settings are owner-only over the web", () => {
   it("refuses every setter to a signed-in guest, and nothing changes", async () => {
     const harmonicBefore = prefs.getHarmonicPrefs();
     for (const [channel, arg] of [
-      ["settings:setOpenRouterConfig", { apiKey: "sk-or-attacker", model: "evil/model" }],
-      ["settings:setOpenRouterConfig", null],
+      ["settings:setAiConfig", { provider: "openrouter", apiKey: "sk-or-attacker", model: "evil/model" }],
+      ["settings:setAiConfig", { provider: "custom", apiKey: "", model: "m", baseUrl: "http://evil.example/v1" }],
       ["settings:setHarmonicPrefs", { analyzeWithEssentia: true, analyzePercent: 100 }],
       ["settings:setRatingPrefs", { tagRatingAlwaysWins: true }],
     ] as const) {
       const res = await call<{ error?: string } | undefined>(channel, { sessionId: guestSid }, arg);
       expect(res?.error, `${channel} must refuse a non-owner`).toMatch(/owner/i);
     }
-    expect(prefs.getOpenRouterConfig()).toMatchObject({
+    expect(prefs.getAiConfig()).toMatchObject({
       apiKey: "sk-or-owner-secret-1234",
       model: "owner/model",
     });
@@ -240,33 +242,34 @@ describe("server-wide settings are owner-only over the web", () => {
     expect(prefs.getHarmonicPrefs()).toEqual(harmonicBefore);
   });
 
-  it("refuses testOpenRouter to a guest without calling out", async () => {
+  it("refuses testAi and listAiModels to a guest without calling out", async () => {
     const res = await call<{ ok: boolean; error?: string }>(
-      "settings:testOpenRouter",
+      "settings:testAi",
       { sessionId: guestSid },
-      { apiKey: "sk-or-anything", model: "x" }
+      { provider: "openrouter", apiKey: "sk-or-anything", model: "x" }
     );
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/owner/i);
+    expect(
+      await call("settings:listAiModels", { sessionId: guestSid }, { provider: "ollama" })
+    ).toMatchObject({ error: expect.stringMatching(/owner/i) });
   });
 
-  it("tells a guest only that a key exists — no model, no last four", async () => {
-    const res = await call<{ apiKey: string; model: string }>("settings:getOpenRouterConfig", {
-      sessionId: guestSid,
-    });
-    // Truthy, because FloatChat and Savant decide whether to offer the
-    // assistant from exactly this.
-    expect(res.apiKey.trim()).toBeTruthy();
-    expect(JSON.stringify(res)).not.toContain("1234");
-    expect(JSON.stringify(res)).not.toContain("owner/model");
+  it("tells a guest only that AI is configured — no provider, model, URL or key", async () => {
+    const res = await call("settings:getAiSettings", { sessionId: guestSid });
+    // Enough for FloatChat and Savant to decide whether to offer the assistant.
+    expect(res).toEqual({ configured: true });
   });
 
   it("lets the owner and the desktop through — the control", async () => {
-    const owned = await call<{ apiKey: string; model: string }>("settings:getOpenRouterConfig", {
-      sessionId: ownerSid,
-    });
-    expect(owned.apiKey.endsWith("1234")).toBe(true);
-    expect(owned.model).toBe("owner/model");
+    const owned = await call<import("../../shared/ai-providers").AiSettings>(
+      "settings:getAiSettings",
+      { sessionId: ownerSid }
+    );
+    expect(owned.provider).toBe("openrouter");
+    expect(owned.providers?.openrouter.apiKey.endsWith("1234")).toBe(true);
+    expect(owned.providers?.openrouter.apiKey).not.toContain("sk-or");
+    expect(owned.providers?.openrouter.model).toBe("owner/model");
 
     expect(
       await call("settings:setRatingPrefs", { sessionId: ownerSid }, { tagRatingAlwaysWins: true })

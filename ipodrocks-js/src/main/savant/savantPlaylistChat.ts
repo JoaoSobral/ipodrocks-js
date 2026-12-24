@@ -5,10 +5,10 @@
 
 import Database from "better-sqlite3";
 import {
-  callOpenRouter,
-  OpenRouterConfig,
-  OpenRouterMessage,
-} from "../llm/openRouterClient";
+  chat,
+  AiConfig,
+  LlmMessage,
+} from "../llm/client";
 import { buildSavantChatContext } from "./moodChat";
 
 export interface SavantPlaylistChatMessage {
@@ -109,7 +109,7 @@ function buildSystemContent(
 export async function processSavantPlaylistChatTurn(
   state: SavantPlaylistChatState,
   userMessage: string,
-  openRouterConfig: OpenRouterConfig,
+  aiConfig: AiConfig,
   db: Database.Database | null = null
 ): Promise<SavantPlaylistChatTurn> {
   state.messages.push({ role: "user", content: userMessage });
@@ -118,12 +118,12 @@ export async function processSavantPlaylistChatTurn(
   const forceClose = state.exchangeCount >= MAX_EXCHANGES;
   const systemContent = buildSystemContent(db, forceClose);
 
-  const llmMessages: OpenRouterMessage[] = [
+  const llmMessages: LlmMessage[] = [
     { role: "system", content: systemContent },
     ...state.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
 
-  const raw = await callOpenRouter(llmMessages, openRouterConfig, false);
+  const raw = await chat(llmMessages, aiConfig, false);
   state.messages.push({ role: "assistant", content: raw });
 
   const intent = parseSavantIntent(raw);
@@ -140,7 +140,7 @@ export async function processSavantPlaylistChatTurn(
  * Start the Savant playlist chat — AI asks the opening question.
  */
 export async function startSavantPlaylistChat(
-  openRouterConfig: OpenRouterConfig,
+  aiConfig: AiConfig,
   db: Database.Database | null = null
 ): Promise<{ state: SavantPlaylistChatState; aiMessage: string }> {
   const state: SavantPlaylistChatState = {
@@ -159,12 +159,12 @@ export async function startSavantPlaylistChat(
     systemContent += `\n\n<context>\n${ctx}\n</context>\n\nUse this context to tailor your opening question.`;
   }
 
-  const openingPrompt: OpenRouterMessage[] = [
+  const openingPrompt: LlmMessage[] = [
     { role: "system", content: systemContent },
     { role: "user", content: "__START__" },
   ];
 
-  const raw = await callOpenRouter(openingPrompt, openRouterConfig, false);
+  const raw = await chat(openingPrompt, aiConfig, false);
   state.messages.push({ role: "assistant", content: raw });
 
   return { state, aiMessage: raw };

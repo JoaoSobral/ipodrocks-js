@@ -32,9 +32,9 @@ the daemon simply never loads Electron.
 
 FFmpeg is bundled automatically. No separate installation is required.
 
-## OpenRouter API key
+## AI provider
 
-Required for **Savant playlists** and **Rocksy** chat. Get your API key at [openrouter.ai/keys](https://openrouter.ai/keys), then add it in **Settings** (gear icon) → OpenRouter API. You can test the connection before saving.
+Required only for **Savant playlists** and **Rocksy** chat. Choose one in **Settings** (gear icon) → [AI provider](/app-reference/settings-openrouter): a hosted one with an API key, or a local model with Ollama, which needs none. You can test the connection before saving.
 
 ## Podcast Index API key
 

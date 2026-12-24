@@ -2,8 +2,10 @@ import { handle as bridgeHandle, type HandlerContext } from "../host/bridge";
 import { safe } from "./common";
 import { denyIfNotOwner, OWNER_ONLY_SETTINGS_MESSAGE } from "../../server/auth/sessions";
 import {
-  getOpenRouterConfig,
-  setOpenRouterConfig,
+  getAiConfig,
+  getAiSettings,
+  resolveAiConfig,
+  setAiConfig,
   getHarmonicPrefs,
   setHarmonicPrefs,
   getRatingPrefs,
@@ -14,7 +16,13 @@ import {
   type LibraryPrefs,
   type RatingPrefs,
 } from "../utils/prefs";
-import type { OpenRouterConfig } from "../../shared/types";
+import {
+  AI_PROVIDER_INFO,
+  type AiConfig,
+  type AiConfigInput,
+  type AiModel,
+  type AiSettings,
+} from "../../shared/ai-providers";
 
 /**
  * Every setter here is owner-gated, and so is anything that reveals credential
@@ -22,7 +30,7 @@ import type { OpenRouterConfig } from "../../shared/types";
  *
  * These are *server-wide* prefs — one `ipodrocks-prefs.json` — not per-identity
  * state, and `/api/invoke` checks authentication and nothing else. Left open,
- * any allowlisted guest could swap the OpenRouter key for one of their own and
+ * any allowlisted guest could swap the AI key or URL for one of their own and
  * have the owner's Rocksy traffic (library context, chat history, the app-data
  * paths the system prompt carries) sent to an account they can read; clear it
  * and switch the assistant off for everyone; or flip `tagRatingAlwaysWins` so
@@ -30,9 +38,9 @@ import type { OpenRouterConfig } from "../../shared/types";
  * `ipc/server.ts`, same function.
  *
  * The *getters* stay open because every client's UI needs them — FloatChat,
- * Savant and the playlist panel ask "is there a key?" before offering the
- * assistant — but a guest's copy of the OpenRouter config says only that:
- * no model, no site fields, no last four characters of the owner's key.
+ * Savant and the playlist panel ask "is AI set up?" before offering the
+ * assistant — but a guest's copy of the AI settings says only that: no
+ * provider, no model, no URL, no last four characters of the owner's key.
  */
 function requireOwner(ctx: HandlerContext): { error: string } | null {
   return denyIfNotOwner(ctx.sessionId, OWNER_ONLY_SETTINGS_MESSAGE);
@@ -40,63 +48,73 @@ function requireOwner(ctx: HandlerContext): { error: string } | null {
 
 export function registerSettingsHandlers(): void {
   bridgeHandle(
-    "settings:getOpenRouterConfig",
-    safe("settings:getOpenRouterConfig", async (event) => {
-      const cfg = getOpenRouterConfig();
-      if (!cfg) return null;
-      if (requireOwner(event)) {
-        // "Configured, and not yours to see." The renderer only ever tests
-        // `apiKey.trim()` for truthiness outside the owner's Settings form.
-        return { apiKey: cfg.apiKey ? "••••••••" : "", model: "" };
-      }
-      // Return a masked key so the full secret never reaches the renderer.
-      // The renderer uses the mask char (•) as a sentinel meaning "unchanged".
-      const { apiKey, ...rest } = cfg;
-      const masked =
-        apiKey && apiKey.length >= 8
-          ? "••••••••" + apiKey.slice(-4)
-          : "••••••••";
-      return { ...rest, apiKey: masked };
+    "settings:getAiSettings",
+    safe("settings:getAiSettings", async (event): Promise<AiSettings> => {
+      if (requireOwner(event)) return { configured: getAiConfig() !== null };
+      // Keys are masked, so a full secret never reaches the renderer; the mask
+      // character sent back means "unchanged" (see resolveAiConfig).
+      return getAiSettings();
     })
   );
 
   bridgeHandle(
-    "settings:setOpenRouterConfig",
-    safe("settings:setOpenRouterConfig", async (event, config: OpenRouterConfig | null) => {
+    "settings:setAiConfig",
+    safe("settings:setAiConfig", async (event, input: AiConfigInput) => {
       const denied = requireOwner(event);
       if (denied) return denied;
-      if (config && config.apiKey?.includes("•")) {
-        // Renderer sent back the masked value — preserve the stored key; only
-        // update other fields (e.g. model).
-        const existing = getOpenRouterConfig();
-        setOpenRouterConfig({ apiKey: existing?.apiKey ?? "", model: config.model });
-      } else {
-        setOpenRouterConfig(config);
+      const config = resolveAiConfig(input);
+      // No key where one is needed is how a provider is switched off, so only
+      // a config meant to work has to name a model.
+      if (!config.model && (config.apiKey || !AI_PROVIDER_INFO[config.provider].needsKey)) {
+        return { error: `Choose a model for ${AI_PROVIDER_INFO[config.provider].label}` };
       }
+      setAiConfig(config);
     })
   );
 
+  /**
+   * Testing and listing are gated although they write nothing: they are the
+   * server calling a URL the client typed, or spending the owner's key.
+   */
+  function resolveForCall(input: AiConfigInput): AiConfig {
+    const config = resolveAiConfig(input);
+    if (AI_PROVIDER_INFO[config.provider].needsKey && !config.apiKey) {
+      throw new Error("Enter an API key first");
+    }
+    return config;
+  }
+
   bridgeHandle(
-    "settings:testOpenRouter",
-    safe("settings:testOpenRouter", async (event, configOverride?: { apiKey: string; model: string } | null) => {
-      // Gated even though it writes nothing: with an override it is the server
-      // calling OpenRouter with any key a guest likes, and without one it
-      // spends the owner's key. Shape matches the handler's own failure.
-      const denied = requireOwner(event);
-      if (denied) return { ok: false, error: denied.error };
-      // If the renderer passed a masked key, ignore it and use the stored key.
-      const override =
-        configOverride?.apiKey?.includes("•") ? null : configOverride;
-      const config = override ?? getOpenRouterConfig();
-      if (!config?.apiKey?.trim()) return { ok: false, error: "No API key" };
-      const { callOpenRouter } = await import("../llm/openRouterClient");
-      await callOpenRouter(
-        [{ role: "user", content: "Reply with exactly: OK" }],
-        { apiKey: config.apiKey, model: config.model?.trim() || "anthropic/claude-sonnet-4.6" },
-        false
-      );
-      return { ok: true };
-    })
+    "settings:testAi",
+    safe(
+      "settings:testAi",
+      async (event, input: AiConfigInput): Promise<{ ok: boolean; error?: string }> => {
+        const denied = requireOwner(event);
+        if (denied) return { ok: false, error: denied.error };
+        try {
+          const config = resolveForCall(input);
+          if (!config.model) return { ok: false, error: "Choose a model first" };
+          const { chat } = await import("../llm/client");
+          await chat([{ role: "user", content: "Reply with exactly: OK" }], config);
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      }
+    )
+  );
+
+  bridgeHandle(
+    "settings:listAiModels",
+    safe(
+      "settings:listAiModels",
+      async (event, input: AiConfigInput): Promise<{ models: AiModel[] } | { error: string }> => {
+        const denied = requireOwner(event);
+        if (denied) return denied;
+        const { listModels } = await import("../llm/client");
+        return { models: await listModels(resolveForCall(input)) };
+      }
+    )
   );
 
   bridgeHandle(

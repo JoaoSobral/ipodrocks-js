@@ -10,7 +10,7 @@ The Playlists panel has five tabs: **All**, **Classic**, **Smart**, **Genius**, 
 | **Classic** | Hand-pick the songs yourself, in the order you want them. Up to 500 songs. | `.m3u` |
 | **Smart** | Create rule-based playlists (genre, artist, album) with a track limit. | `.m3u` or tagnavi¹ |
 | **Genius** | Create playlists from Rockbox playback history (Most Played, Hidden Gems, Top Genre, etc.). | `.m3u` |
-| **Savant** | AI-generated playlists from mood. Requires OpenRouter API key. Uses harmonic data when available. | `.m3u` |
+| **Savant** | AI-generated playlists from mood. Requires an AI provider. Uses harmonic data when available. | `.m3u` |
 
 ¹ Smart playlists write as live tagnavi queries when **Rockbox smart playlists (tagnavi)** is enabled on the device profile. Classic, Genius, and Savant are always `.m3u` because they are static track selections — see [why](./playlists-smart.md#why-only-smart-playlists-become-tagnavi).
 
@@ -38,7 +38,7 @@ The manual **Repair** button is still there for anything that goes wrong outside
 1. Start with **All** to see existing playlists and create new ones.
 2. For **Classic**, just pick your songs — no setup needed beyond a scanned library.
 3. For **Genius**, add a device with **Gather Runtime Data** enabled in Rockbox. Load from database or import the device's runtime data before generating.
-4. For **Savant**, add your OpenRouter API key in Settings first. Enable harmonic extraction in Library for better key-aware mixing.
+4. For **Savant**, choose an AI provider in Settings first. Enable harmonic extraction in Library for better key-aware mixing.
 
 ## Rocksy
 

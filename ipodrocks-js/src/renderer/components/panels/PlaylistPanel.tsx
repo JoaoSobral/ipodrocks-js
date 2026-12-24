@@ -35,7 +35,7 @@ import {
   saveGeniusPlaylist,
   generateSavantPlaylist,
   checkSavantKeyData,
-  getOpenRouterConfig,
+  getAiSettings,
   getBrokenPlaylists,
   repairPlaylist,
   rebuildPlaylist,
@@ -166,7 +166,7 @@ export function PlaylistPanel() {
   const [geniusSaveName, setGeniusSaveName] = useState("");
 
   // -- savant flow state ---------------------------------------------------
-  const [hasOpenRouterKey, setHasOpenRouterKey] = useState<boolean | null>(null);
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [savantKeyData, setSavantKeyData] = useState<SavantKeyData | null>(null);
   const [savantMode, setSavantMode] = useState<"quick" | "chat">("quick");
   const [savantQuickPrompt, setSavantQuickPrompt] = useState("");
@@ -214,12 +214,12 @@ export function PlaylistPanel() {
     if (createKind !== "savant") return;
     let cancelled = false;
     (async () => {
-      const [config, keyData] = await Promise.all([
-        getOpenRouterConfig(),
+      const [ai, keyData] = await Promise.all([
+        getAiSettings(),
         checkSavantKeyData(),
       ]);
       if (!cancelled) {
-        setHasOpenRouterKey(!!config?.apiKey?.trim());
+        setAiConfigured(ai.configured);
         setSavantKeyData(keyData);
       }
     })();
@@ -1175,16 +1175,16 @@ export function PlaylistPanel() {
   // Savant tab flow
   // =====================================================================
   function renderSavantFlow() {
-    if (hasOpenRouterKey === false) {
+    if (aiConfigured === false) {
       return (
         <Card>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Savant uses AI to build playlists tailored to your mood. Add your
-              OpenRouter API key in Settings to enable this feature.
+              Savant uses AI to build playlists tailored to your mood. Choose an
+              AI provider in Settings to enable this feature.
             </p>
             <p className="text-xs text-muted-foreground">
-              Go to Settings (gear icon) → AI Settings to configure.
+              Go to Settings (gear icon) → General → AI provider.
             </p>
           </div>
         </Card>

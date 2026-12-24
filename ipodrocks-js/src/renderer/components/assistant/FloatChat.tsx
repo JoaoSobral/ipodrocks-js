@@ -2,7 +2,8 @@ import { useState, useRef, useEffect } from "react";
 import {
   sendAssistantChat,
   confirmAssistantAction,
-  getOpenRouterConfig,
+  AI_SETTINGS_CHANGED,
+  getAiSettings,
   clearAssistantHistory,
   type AssistantPendingAction,
 } from "../../ipc/api";
@@ -21,7 +22,7 @@ export function FloatChat() {
   >([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<AssistantPendingAction | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -29,7 +30,10 @@ export function FloatChat() {
   messagesRef.current = messages;
 
   useEffect(() => {
-    getOpenRouterConfig().then((c) => setHasApiKey(!!c?.apiKey?.trim()));
+    const refresh = () => void getAiSettings().then((s) => setAiConfigured(s.configured));
+    refresh();
+    window.addEventListener(AI_SETTINGS_CHANGED, refresh);
+    return () => window.removeEventListener(AI_SETTINGS_CHANGED, refresh);
   }, []);
 
   useEffect(() => {
@@ -136,7 +140,7 @@ export function FloatChat() {
     appendAssistantMessage("No problem! Let me know if there's anything else I can help with.");
   }
 
-  if (hasApiKey === false) return null;
+  if (aiConfigured === false) return null;
 
   return (
     <div

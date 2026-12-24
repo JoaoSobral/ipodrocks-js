@@ -74,7 +74,7 @@ test("Savant points to Settings instead of a Backfill, and the scan fills in the
   expect((await invoke<{ keyedCount: number }>(window, "savant:checkKeyData")).keyedCount).toBe(0);
 
   // Savant: a note pointing at Settings, and no Backfill.
-  await invoke(window, "settings:setOpenRouterConfig", { apiKey: "sk-or-e2e-not-a-real-key", model: "x/y" });
+  await invoke(window, "settings:setAiConfig", { provider: "openrouter", apiKey: "sk-or-e2e-not-a-real-key", model: "x/y" });
   await window.getByRole("button", { name: "Playlists", exact: true }).first().click();
   await window.getByRole("button", { name: "savant", exact: true }).click();
   await window.getByRole("button", { name: "+ Create Playlist" }).first().click();

@@ -4,7 +4,7 @@
  */
 
 import Database from "better-sqlite3";
-import { callOpenRouter, OpenRouterConfig, OpenRouterMessage } from "../llm/openRouterClient";
+import { chat, AiConfig, LlmMessage } from "../llm/client";
 
 export interface ChatMessage {
   role: "user" | "assistant";
@@ -251,7 +251,7 @@ function buildSystemContent(
 export async function processMoodChatTurn(
   state: MoodChatState,
   userMessage: string,
-  openRouterConfig: OpenRouterConfig,
+  aiConfig: AiConfig,
   db: Database.Database | null = null
 ): Promise<MoodChatTurn> {
   state.messages.push({ role: "user", content: userMessage });
@@ -260,12 +260,12 @@ export async function processMoodChatTurn(
   const forceClose = state.exchangeCount >= 6;
   const systemContent = buildSystemContent(db, forceClose);
 
-  const llmMessages: OpenRouterMessage[] = [
+  const llmMessages: LlmMessage[] = [
     { role: "system", content: systemContent },
     ...state.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
 
-  const raw = await callOpenRouter(llmMessages, openRouterConfig, false);
+  const raw = await chat(llmMessages, aiConfig, false);
   state.messages.push({ role: "assistant", content: raw });
 
   const isConfirmed =
@@ -296,7 +296,7 @@ export async function processMoodChatTurn(
  * Start the mood discovery chat — AI asks the opening question.
  */
 export async function startMoodChat(
-  openRouterConfig: OpenRouterConfig,
+  aiConfig: AiConfig,
   db: Database.Database | null = null
 ): Promise<{ state: MoodChatState; aiMessage: string }> {
   const state: MoodChatState = {
@@ -315,12 +315,12 @@ export async function startMoodChat(
     systemContent += `\n\n<context>\n${ctx}\n</context>\n\nUse this context to tailor your opening question.`;
   }
 
-  const openingPrompt: OpenRouterMessage[] = [
+  const openingPrompt: LlmMessage[] = [
     { role: "system", content: systemContent },
     { role: "user", content: "__START__" },
   ];
 
-  const raw = await callOpenRouter(openingPrompt, openRouterConfig, false);
+  const raw = await chat(openingPrompt, aiConfig, false);
   state.messages.push({ role: "assistant", content: raw });
 
   return { state, aiMessage: raw };

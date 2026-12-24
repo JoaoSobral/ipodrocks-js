@@ -229,8 +229,8 @@ A second audit of the web surface (28 findings, all fixed on
 `security/findings-2026-09-28`). As before, the rules are what to keep.
 
 **Owner-only over the web** (`denyIfNotOwner`, and the Rocksy twin re-applies
-it inside `run()`): every `settings:*` setter and `testOpenRouter` (the
-OpenRouter getter returns a redacted shape to a guest); `podcast:setSettings`
+it inside `run()`): every `settings:*` setter, `testAi` and `listAiModels` (the
+AI settings getter tells a guest only `configured`); `podcast:setSettings`
 (download root, Podcast Index keys, scheduler — a no-op save passes quietly
 because the Settings card saves every section at once); `shadow:create`,
 `shadow:delete`, `shadow:pruneOrphans`; `savant:backfillFeatures` and its
@@ -673,6 +673,32 @@ It shares `activeBackfill` and `claimEssentiaJob()` with `savant:backfillFeature
 (still registered, no UI) and is skipped, with a scan warning, when the lossless
 check holds Essentia. Pinned in `regressions/scan-essentia-phase` (real worker)
 and e2e `harmonic-scan`.
+
+## AI providers (`src/main/llm/`, 3.3.1)
+
+`shared/ai-providers.ts` is the one provider list; `llm/client.ts` dispatches to
+`openai-compatible.ts` (OpenRouter, OpenAI, Hugging Face, Custom), `anthropic.ts`
+(official SDK) and `ollama.ts`. Nothing above `llm/` knows which one answers.
+
+- **`resolveAiConfig()` (`utils/prefs.ts`) is the only place a stored key meets a
+  URL**, and it refuses to carry a key to another origin. Save, test, list models
+  and `ai_provider_configure` all go through it; a new caller must too.
+- **`ai_provider_configure` never takes a key**: chat history is stored.
+- **The providers reject each other's fields.** Anthropic 400s on `temperature`
+  and `response_format: json_object`, newer OpenAI models on `max_tokens`. Fields
+  are per provider in `providerFields()`; OpenRouter's body is pinned unchanged.
+- **Ollama uses `/api/chat`, not `/v1`**: `/v1` ignores `num_ctx` (checked on
+  0.40.25: it loaded 4,096), and Rocksy's prompt is about 25,000 tokens, so the
+  start of it would be dropped silently.
+- **Push `response.message` back in the tool loop, never a rebuilt one.** It
+  carries Anthropic's own blocks in `native`, which must return unmodified.
+- `llm/http.ts` is deliberately not `safeFetch` (loopback and LAN are the point);
+  it refuses redirects, and its messages name the provider, never the URL,
+  because guests read them.
+- OpenRouter stays in the `openRouterConfig` prefs slot, so there is no migration.
+
+Pinned in `regressions/ai-providers` and e2e `ai-providers` / `web-guest-settings`.
+Calls to the real hosted providers are manual verification.
 
 ## Rocksy reads the docs through a generated bundle
 
@@ -1360,7 +1386,7 @@ second client exists: `tagcache-index.ts`'s `backedUp`, `ipc/savant.ts`'s
 session maps (keyed on a **client-supplied** id, so one user can pass another's),
 `usb-devices.ts` (would report the *server's* USB devices to a remote client),
 `podcast-scheduler.ts`'s timers (would auto-sync to a web device whose browser
-is closed) and `openRouterClient`'s rate-limit map.
+is closed) and `llm/client.ts`'s rate-limit map.
 
 ## Hazard: a sandboxed preload cannot `require` one of our own files
 

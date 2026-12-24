@@ -1,7 +1,20 @@
 import * as fs from "fs";
 import * as path from "path";
 import { getSecrets, getUserDataPath } from "../host";
-import type { OpenRouterConfig } from "../../shared/types";
+import {
+  AI_PROVIDERS,
+  AI_PROVIDER_INFO,
+  OLLAMA_DEFAULT_CONTEXT,
+  OLLAMA_MAX_CONTEXT,
+  OLLAMA_MIN_CONTEXT,
+  isAiProvider,
+  normalizeAiBaseUrl,
+  type AiConfig,
+  type AiConfigInput,
+  type AiProvider,
+  type AiProviderSettings,
+  type AiSettings,
+} from "../../shared/ai-providers";
 
 const PREFS_FILENAME = "ipodrocks-prefs.json";
 
@@ -61,9 +74,36 @@ export interface WebServerPrefs {
   tls?: { certPath: string; keyPath: string } | null;
 }
 
+interface OpenRouterPrefs {
+  apiKey: string;
+  model: string;
+  siteUrl?: string;
+  siteName?: string;
+}
+
+interface AiProviderPrefs {
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+  contextSize?: number;
+}
+
+/**
+ * OpenRouter keeps its original `openRouterConfig` slot, so a file written
+ * before there were other providers needs no migration, and one written now
+ * still works in an older version.
+ */
+interface AiPrefs {
+  provider?: AiProvider;
+  providers?: Partial<Record<Exclude<AiProvider, "openrouter">, AiProviderPrefs>>;
+}
+
 interface Prefs {
   mpcRemindDisabled?: boolean;
-  openRouterConfig?: OpenRouterConfig;
+  openRouterConfig?: OpenRouterPrefs;
+  ai?: AiPrefs;
+  /** Encrypted keys (base64) of the providers in `ai.providers`. */
+  _encAiKeys?: Partial<Record<AiProvider, string>>;
   /** Encrypted API key (base64). Present only when secret storage was available. */
   _encApiKey?: string;
   harmonic?: HarmonicPrefs;
@@ -122,6 +162,8 @@ export function readPrefs(): Prefs {
         }
       }
 
+      decryptAiKeys(parsed);
+
       // Decrypt Podcast Index API key
       if (parsed._encPodcastIndexApiKey && getSecrets().isEncryptionAvailable()) {
         try {
@@ -164,6 +206,47 @@ export function readPrefs(): Prefs {
   return prefsCache;
 }
 
+function decryptAiKeys(prefs: Prefs): void {
+  if (!prefs._encAiKeys || !getSecrets().isEncryptionAvailable()) return;
+  const providers = { ...prefs.ai?.providers };
+  const failed: Prefs["_encAiKeys"] = {};
+  for (const [id, encrypted] of Object.entries(prefs._encAiKeys)) {
+    if (!isAiProvider(id) || id === "openrouter" || typeof encrypted !== "string") continue;
+    try {
+      const apiKey = getSecrets().decryptString(Buffer.from(encrypted, "base64"));
+      providers[id] = { ...providers[id], apiKey };
+    } catch {
+      failed[id] = encrypted; // keep it: another host may still be able to read it
+    }
+  }
+  prefs.ai = { ...prefs.ai, providers };
+  if (Object.keys(failed).length > 0) prefs._encAiKeys = failed;
+  else delete prefs._encAiKeys;
+}
+
+/** Works on the copy about to be written, never on the cached object. */
+function encryptAiKeys(toWrite: Prefs): void {
+  if (!toWrite.ai?.providers) return;
+  const providers = { ...toWrite.ai.providers };
+  const encrypted: NonNullable<Prefs["_encAiKeys"]> = { ...toWrite._encAiKeys };
+  for (const id of Object.keys(providers) as (keyof typeof providers)[]) {
+    const apiKey = providers[id]?.apiKey;
+    if (!apiKey) continue;
+    if (!getSecrets().isEncryptionAvailable()) {
+      console.warn("[prefs] secret storage unavailable, API key stored in plaintext");
+      continue;
+    }
+    try {
+      encrypted[id] = getSecrets().encryptString(apiKey).toString("base64");
+      providers[id] = { ...providers[id], apiKey: "" };
+    } catch {
+      console.warn("[prefs] secret storage encryption failed, storing key in plaintext");
+    }
+  }
+  toWrite.ai = { ...toWrite.ai, providers };
+  if (Object.keys(encrypted).length > 0) toWrite._encAiKeys = encrypted;
+}
+
 function writePrefs(prefs: Prefs): void {
   try {
     const p = getPrefsPath();
@@ -184,6 +267,8 @@ function writePrefs(prefs: Prefs): void {
         console.warn("[prefs] secret storage unavailable, API key stored in plaintext");
       }
     }
+
+    encryptAiKeys(toWrite);
 
     // Encrypt Podcast Index API key
     if (toWrite.podcastIndexConfig?.apiKey) {
@@ -232,15 +317,135 @@ export function setMpcRemindDisabled(value: boolean): void {
   writePrefs(prefs);
 }
 
-export function getOpenRouterConfig(): OpenRouterConfig | null {
-  const cfg = readPrefs().openRouterConfig;
-  if (!cfg?.apiKey?.trim()) return null;
-  return cfg;
+export const AI_NOT_CONFIGURED = "AI is not configured. Choose a provider in Settings.";
+
+const MASK = "••••••••";
+
+function selectedAiProvider(): AiProvider {
+  const provider = readPrefs().ai?.provider;
+  return isAiProvider(provider) ? provider : "openrouter";
 }
 
-export function setOpenRouterConfig(config: OpenRouterConfig | null): void {
+/** What is stored for one provider, with its defaults filled in. */
+function storedAiConfig(provider: AiProvider): AiConfig {
   const prefs = readPrefs();
-  prefs.openRouterConfig = config ?? undefined;
+  const info = AI_PROVIDER_INFO[provider];
+  if (provider === "openrouter") {
+    const { apiKey, model, siteUrl, siteName } = prefs.openRouterConfig ?? { apiKey: "", model: "" };
+    return {
+      provider,
+      apiKey: apiKey?.trim() ?? "",
+      model: model?.trim() || info.defaultModel,
+      baseUrl: info.baseUrl,
+      siteUrl,
+      siteName,
+    };
+  }
+  const stored = prefs.ai?.providers?.[provider];
+  return {
+    provider,
+    apiKey: stored?.apiKey ?? "",
+    model: stored?.model || info.defaultModel,
+    baseUrl: info.urlEditable ? (stored?.baseUrl ?? info.baseUrl) : info.baseUrl,
+    ...(provider === "ollama"
+      ? { contextSize: stored?.contextSize ?? OLLAMA_DEFAULT_CONTEXT }
+      : {}),
+  };
+}
+
+/** The provider in use, or null while it lacks something it needs. */
+export function getAiConfig(): AiConfig | null {
+  const config = storedAiConfig(selectedAiProvider());
+  if (!config.model || !config.baseUrl) return null;
+  if (AI_PROVIDER_INFO[config.provider].needsKey && !config.apiKey) return null;
+  return config;
+}
+
+/** The Settings view: every key masked, last four characters at most. */
+export function getAiSettings(): Required<AiSettings> {
+  const providers = {} as Record<AiProvider, AiProviderSettings>;
+  for (const id of AI_PROVIDERS) {
+    const { apiKey, model, baseUrl, contextSize } = storedAiConfig(id);
+    providers[id] = {
+      apiKey: !apiKey ? "" : apiKey.length >= 8 ? MASK + apiKey.slice(-4) : MASK,
+      model,
+      baseUrl,
+      ...(contextSize !== undefined ? { contextSize } : {}),
+    };
+  }
+  return { configured: getAiConfig() !== null, provider: selectedAiProvider(), providers };
+}
+
+/**
+ * Turns what a client sent into a config, or throws a sentence for the user.
+ *
+ * The one place a stored key is joined to a URL, so the rule lives here: **a
+ * stored key never follows a URL to another host.** Saving, testing, listing
+ * models and Rocksy's tool all come through it; without it any of them would
+ * hand the key to whatever server was typed in.
+ */
+export function resolveAiConfig(input: AiConfigInput): AiConfig {
+  if (!isAiProvider(input?.provider)) throw new Error("Unknown AI provider");
+  const { provider } = input;
+  const stored = storedAiConfig(provider);
+  const baseUrl = normalizeAiBaseUrl(provider, input.baseUrl ?? stored.baseUrl);
+
+  let apiKey: string;
+  if (typeof input.apiKey === "string" && !input.apiKey.includes("•")) {
+    apiKey = input.apiKey.trim();
+  } else {
+    apiKey = stored.apiKey;
+    if (apiKey && new URL(baseUrl).origin !== new URL(stored.baseUrl).origin) {
+      throw new Error("The API URL now points to another server. Enter the API key for it again, or clear it.");
+    }
+  }
+
+  const config: AiConfig = {
+    ...stored,
+    apiKey,
+    baseUrl,
+    model: typeof input.model === "string" ? input.model.trim() || stored.model : stored.model,
+  };
+  if (provider === "ollama" && input.contextSize !== undefined) {
+    const size = input.contextSize;
+    if (!Number.isInteger(size) || size < OLLAMA_MIN_CONTEXT || size > OLLAMA_MAX_CONTEXT) {
+      throw new Error(
+        `The context size must be a whole number between ${OLLAMA_MIN_CONTEXT} and ${OLLAMA_MAX_CONTEXT}`
+      );
+    }
+    config.contextSize = size;
+  }
+  return config;
+}
+
+/** Saves one provider and makes it the one in use. */
+export function setAiConfig(config: AiConfig): void {
+  const prefs = readPrefs();
+  const { provider, apiKey, model, baseUrl, contextSize, siteUrl, siteName } = config;
+  // A key that could not be decrypted here is replaced by a new one, but not
+  // dropped by a save that never mentioned it.
+  if (apiKey && prefs._encAiKeys) {
+    prefs._encAiKeys = { ...prefs._encAiKeys };
+    delete prefs._encAiKeys[provider];
+  }
+  if (provider === "openrouter") {
+    if (apiKey) delete prefs._encApiKey;
+    prefs.openRouterConfig = apiKey ? { apiKey, model, siteUrl, siteName } : undefined;
+    prefs.ai = { ...prefs.ai, provider };
+  } else {
+    prefs.ai = {
+      provider,
+      providers: {
+        ...prefs.ai?.providers,
+        [provider]: {
+          apiKey,
+          model,
+          ...(AI_PROVIDER_INFO[provider].urlEditable ? { baseUrl } : {}),
+          ...(contextSize !== undefined ? { contextSize } : {}),
+        },
+      },
+    };
+  }
   writePrefs(prefs);
 }
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.3.1] — 2026-12
+
+### ✨ Changes
+
+- Rocksy and Savant can use Anthropic, OpenAI, Hugging Face, Ollama or any OpenAI-compatible server, as well as OpenRouter (#165). Choose one in **Settings → General → AI provider**. Existing OpenRouter setups are unchanged.
+- Ollama and other local servers need no API key.
+- **Load models** lists what the provider offers, and **Test Connection** now tests what is in the form.
+- Rocksy appears as soon as a provider is saved, without a restart, and can switch provider or model when asked.
+
 ## [3.3.0] — 2026-12
 
 ### ✨ Changes

@@ -41,7 +41,7 @@ Common issues and how to fix them.
 ## Savant or Rocksy not working
 
 - **Symptom:** Savant playlists or Rocksy fail or return errors.
-- **Fix:** Add your OpenRouter API key in **Settings** → OpenRouter API. Test the connection before saving. Ensure you have credits and the selected model is available. Check your network for API errors.
+- **Fix:** Choose an [AI provider](/app-reference/settings-openrouter) in **Settings** and click **Test Connection**; it shows what went wrong. For a hosted provider, check your credits and the model ID. For Ollama, check that it is running, that the model supports tools (for Rocksy), and that the context size is at least 32768. In Docker, `localhost` is the container, not your computer.
 
 ## Some tracks never get key data, however often I rescan
 

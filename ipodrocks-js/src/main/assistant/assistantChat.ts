@@ -5,10 +5,10 @@
 
 import Database from "better-sqlite3";
 import {
-  callOpenRouterWithTools,
-  OpenRouterConfig,
-  OpenRouterMessage,
-} from "../llm/openRouterClient";
+  chatWithTools,
+  AiConfig,
+  LlmMessage,
+} from "../llm/client";
 import { APP_DOCS } from "./appDocs";
 import { getAvailableGeniusTypes } from "../playlists/genius-engine";
 import type { GeniusGenerateOptions, SmartPlaylistRule } from "../../shared/types";
@@ -552,6 +552,7 @@ Tool usage rules (CRITICAL):
 - User wants to settle rating conflicts in bulk ("keep my library ratings", "the iPod's ratings are right", "resolve them all") → call \`ratings_resolve_conflicts\` with keep \`library\` or \`device\`. It asks them to confirm first, because it rewrites every conflicting rating at once and there is no undo. NEVER tell them they have to work through the conflicts one at a time — this tool and the "Keep Library for All" / "Use Device for All" buttons in the Rating Conflicts window both settle the whole queue.
 - User asks to make their file tags (Swinsian, Mp3tag, foobar2000, …) the source of truth for ratings, or to "reset ratings to match my library" / "wipe out the rating conflicts and just trust the tags" → call \`ratings_set_tag_priority\` with \`enabled: true\`, then tell them to run a library scan (or offer to via \`library_scan\`) for it to take effect. It also asks what the setting currently is — call it with no \`enabled\` argument to just read the value. Make clear this affects every future scan until turned back off with \`enabled: false\`, and that turning it on does nothing by itself until the next scan runs.
 - User asks why tracks have no key/BPM data, how to get keys for Savant or harmonic mixing, or to "backfill" → call \`library_set_harmonic_analysis\` (no arguments reads the settings and coverage; \`analyze_with_essentia: true\` turns on audio analysis), then offer \`library_scan\`: Essentia runs as the last step of every scan, only on tracks still missing key data. There is no separate backfill. Savant works without key data, but its playlists won't flow as well.
+- User asks which AI or model you run on, or which AI providers iPodRocks supports → call \`ai_provider_status\`. To switch provider or model, or to use Ollama, LM Studio or another local or OpenAI-compatible server → call \`ai_provider_configure\`. Changing it is owner-only on a shared web server. NEVER ask for or accept an API key in chat, because the chat is stored: if the user offers one, tell them to type it in Settings → General → AI provider instead.
 - User asks to scan the library automatically / at startup / every time the app opens, to stop being asked about scanning, or when the library was last scanned → call \`library_set_scan_on_startup\` (with \`enabled: true\`/\`false\` to change it, no argument to read it and the last scan time). With it off the owner is reminded after 10 days without a scan; "No" on that reminder waits another 10 days. Changing it is owner-only on a shared web server.
 - Changing that setting is **owner-only** on a shared web server (reading it is not). If \`ratings_set_tag_priority\` comes back saying only the server's owner can change this setting, relay that as the answer and do not look for another route to it.
 - User asks why a device check or sync reported what it did (e.g. "0 synced" for a device that has the songs, or everything re-copying every time), or asks for the developer/dev log → call \`dev_log_read\`. If it says the log is off, tell them to restart the server with \`IPODROCKS_DEV_LOGS=1\` (or the daemon with \`--dev-logs\`) and repeat the check, then call it again. Never say you cannot see what the sync decided.
@@ -1071,7 +1072,7 @@ const MAX_TOOL_ITERATIONS = 5;
 export async function sendAssistantMessage(
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   db: Database.Database,
-  config: OpenRouterConfig,
+  config: AiConfig,
   appPaths: AppPaths,
   toolCtx: AiToolContext,
   /** Whose pinned memories to load. Null is the desktop app's own. */
@@ -1107,7 +1108,7 @@ export async function sendAssistantMessage(
   const { text: pinnedText, count: pinnedCount } = buildPinnedMemoriesContext(db, subject);
   const memoryInstructions = buildMemoryInstructions(pinnedText, pinnedCount);
 
-  const systemMessages: OpenRouterMessage[] = [
+  const systemMessages: LlmMessage[] = [
     {
       role: "system",
       content: `${ASSISTANT_SYSTEM_PROMPT}\n<app_docs>\n${APP_DOCS}\n</app_docs>`,
@@ -1118,7 +1119,7 @@ export async function sendAssistantMessage(
     },
   ];
 
-  const loopMessages: OpenRouterMessage[] = [
+  const loopMessages: LlmMessage[] = [
     ...systemMessages,
     ...messages.map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
   ];
@@ -1127,7 +1128,7 @@ export async function sendAssistantMessage(
   let playlistCreated: string | undefined;
 
   for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
-    const response = await callOpenRouterWithTools(loopMessages, config, toolDefs);
+    const response = await chatWithTools(loopMessages, config, toolDefs);
 
     if (response.kind === "text") {
       const { cleanReply, pin, unpinIds, replaceId, smartPlaylist, geniusPlaylist } =
@@ -1142,11 +1143,7 @@ export async function sendAssistantMessage(
     }
 
     // --- Tool calls ---
-    loopMessages.push({
-      role: "assistant",
-      content: null,
-      tool_calls: response.calls,
-    });
+    loopMessages.push(response.message);
 
     let pendingAction: PendingAction | undefined;
 

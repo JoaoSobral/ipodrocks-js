@@ -124,10 +124,10 @@ test("with 'Scan library at startup' on, opening the app scans and does not ask"
   const tabs = window.getByRole("tab");
   await expect(tabs).toHaveCount(4);
   await expect(window.getByRole("tab", { name: /^General/ })).toHaveAttribute("aria-selected", "true");
-  await expect(window.getByText("OpenRouter API", { exact: true })).toBeVisible();
+  await expect(window.getByText("AI provider", { exact: true })).toBeVisible();
   await expect(window.getByTestId("scan-on-startup")).toBeHidden();
   await window.getByRole("tab", { name: /^Library/ }).click();
-  await expect(window.getByText("OpenRouter API", { exact: true })).toBeHidden();
+  await expect(window.getByText("AI provider", { exact: true })).toBeHidden();
   const toggle = window.getByTestId("scan-on-startup");
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await toggle.click();

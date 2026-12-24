@@ -27,7 +27,7 @@ When you open iPodRocks, you land on the **Welcome** screen. Use the sidebar to 
 - **Playlists** — Classic, Smart, Genius, and Savant playlists
 - **Sync** — Copy music to a device
 
-Click the gear icon (top right) to open **Settings** when you need to configure the OpenRouter API or harmonic analysis.
+Click the gear icon (top right) to open **Settings** when you need to choose an AI provider or configure harmonic analysis.
 
 ## Add a library folder
 
@@ -79,5 +79,5 @@ You have a library, a device, and a sync under your belt. From here, dig into th
 - [Sync](/app-reference/sync) — Copy music, podcasts, and playlists to your device
 - [Ratings](/app-reference/ratings) — Bi-directional star ratings between library and device
 - [Rocksy](/app-reference/assistant) — The floating AI chat that knows your library
-- [Settings](/app-reference/settings) — OpenRouter API, harmonic analysis, codecs
+- [Settings](/app-reference/settings) — AI provider, harmonic analysis, codecs
 - [Troubleshooting](/guide/troubleshooting) — Common issues and fixes

@@ -101,7 +101,7 @@ All — view, create, delete, and export all playlists. Click a playlist to see 
 Classic — hand-picked songs chosen by the user, up to 500. The only editable playlist type. Syncs as .m3u.
 Smart — rule-based playlists (genre, artist, album + track limit). Syncs as .m3u or live tagnavi.
 Genius — from Rockbox's runtime data (Most Played, Favorites, Forgotten Favorites, etc.). Syncs as .m3u.
-Savant — AI-generated from mood (requires OpenRouter API key). Syncs as .m3u.
+Savant — AI-generated from mood (requires an AI provider). Syncs as .m3u.
 
 Playlists stay in sync with the library automatically: after every library scan or folder removal, songs that no longer exist on disk are dropped from every playlist, and smart playlists are re-resolved from their rules so they also pick up newly scanned tracks. Users do not need to click Repair.
 
@@ -161,7 +161,7 @@ Playback history is stored in the database after first load; you can generate pl
 ---
 
 ### Savant Playlists (AI)
-AI-generated playlists from mood and intent. Requires OpenRouter API key in Settings.
+AI-generated playlists from mood and intent. Requires an AI provider in Settings.
 
 Quick mode — preset moods (Chill, Workout, Focus, etc.). Click to generate instantly.
 Chat mode — describe your vibe in plain English ("late night jazz", "upbeat indie for a run"). Refine with follow-up messages.
@@ -169,7 +169,7 @@ Harmonic mixing — when tracks have Camelot key data, the AI orders them for sm
 Rating-aware — candidate tracks include star ratings; Savant gives extra weight to highly-rated tracks.
 The AI avoids tracks you consistently leave unfinished (from Rockbox's runtime data when available).
 
-How to use: add OpenRouter key in Settings → Quick or Chat mode → Generate → Save. Savant playlists are static once saved; regenerate for a fresh mix.
+How to use: choose an AI provider in Settings → Quick or Chat mode → Generate → Save. Savant playlists are static once saved; regenerate for a fresh mix.
 Improve harmonic coverage: enable "Extract harmonic data" and "Analyze with Essentia.js" in Settings → Library, then scan the library.
 
 ---
@@ -206,21 +206,23 @@ Star badges in track table:
 ---
 
 ### Settings — Overview
-Opened from the gear icon (top right). Sections: OpenRouter API, Harmonic Analysis, Ratings and Auto Podcasts.
+Opened from the gear icon (top right). Sections: AI provider, Harmonic Analysis, Ratings and Auto Podcasts.
 Click Save to apply. Cancel discards changes.
 
 ---
 
 
-### Settings — OpenRouter API
-Connects iPodRocks to AI models (Claude, etc.) for Savant playlists and Rocksy.
+### Settings — AI provider
+The model behind Savant playlists and Rocksy. Settings → General → AI provider.
 
-API Key — get one at openrouter.ai/keys.
-Model — e.g. anthropic/claude-sonnet-4-6. Browse at openrouter.ai/models.
-Test Connection — verifies key and model before saving.
-The key is stored locally; never sent anywhere except OpenRouter.
+Providers: OpenRouter, Anthropic, OpenAI and Hugging Face (each with its own API key), Ollama (local, no key), Custom (any OpenAI-compatible server such as LM Studio, llama.cpp or vLLM; key optional).
+API URL — Ollama and Custom only. A custom URL usually ends in /v1.
+Model — type an ID or click Load models. Rocksy needs a model that supports tools; Savant does not.
+Context size — Ollama only. Rocksy needs at least 32768.
+Test Connection — tries the form before saving. Each provider remembers its own key and model.
+A key is stored locally and sent only to its own provider. Only the owner can change this on a shared web server.
 
-Without a key, Savant and Rocksy will not work and will prompt you to add one.
+Without a provider, Savant and Rocksy will not work.
 
 ---
 
@@ -238,7 +240,7 @@ There is no separate Backfill button any more. If a user asks why tracks have no
 ### Rocksy (Music Assistant)
 Rocksy is a floating chat in the bottom-right corner. Knows your full library, playlists, and listening history.
 
-Requires OpenRouter API key in Settings to work.
+Requires an AI provider in Settings, with a model that supports tools.
 Persistent memory: up to 40 pinned memories survive app restarts. Say "always remember my name is Pedro" or "don't forget I love jazz".
 Rolling history: last 100 exchanges kept as hidden context.
 Create playlists by talking: "Make me a rock playlist with 30 tracks" or "Create a late night favorites playlist from my listening history".
@@ -265,7 +267,7 @@ Genius "No play history"
   On the device, check Settings → Playback Settings → Gather Runtime Data is on, then play something for at least 15 seconds (shorter plays are never counted). Connect the device and click Import Runtime Data. If you already synced once, try Load from Database instead. If the device has never built its database, run Settings → Database → Initialize Now on it first.
 
 Savant or Rocksy not working
-  Add your OpenRouter API key in Settings → OpenRouter API. Test the connection. Ensure you have credits and the selected model is available. Check your network connection.
+  Choose an AI provider in Settings → General and click Test Connection. For a hosted provider check credits and the model ID; for Ollama check it is running, the model supports tools and the context size is at least 32768. In Docker, localhost is the container.
 
 Harmonic analysis fails after many tracks
   Fixed in v1.0.4. Update to the latest version.

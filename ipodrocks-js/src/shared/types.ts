@@ -575,13 +575,6 @@ export interface SavantIntent {
   moodDiscoveryChat?: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
-export interface OpenRouterConfig {
-  apiKey: string;
-  model: string;
-  siteUrl?: string;
-  siteName?: string;
-}
-
 export interface SavantKeyData {
   keyedCount: number;
   totalCount: number;

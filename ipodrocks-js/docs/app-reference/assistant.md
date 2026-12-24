@@ -47,6 +47,8 @@ chat. It tells you where to find them instead.
 - "How do I put the server behind a Cloudflare Tunnel?" → searches the docs and answers from the deployment guide
 - "Are any of my FLACs really MP3s?" → asks you to confirm, then runs the Lossless Check in the background; "which ones?" lists them
 - "Who can sign in to my server?" → lists the allowlist
+- "Which AI model are you using?" → reports the provider and model
+- "Switch to my local Ollama model" → asks you to confirm, then switches. API keys are typed in Settings only, never in the chat
 - "Is anyone connected right now?" → lists the live sessions
 - "Give my partner an account on the server" → asks you to confirm, then adds it
 - "Who's waiting to get in?" → lists refused sign-ins; "let them in" asks you to confirm, then approves
@@ -56,12 +58,12 @@ chat. It tells you where to find them instead.
 
 - **Tool-calling loop** — Each message runs up to 5 rounds of tool calls. Rocksy fetches what it needs, acts, and feeds the results back to itself before replying, so multi-step requests ("search → subscribe", "list → create") finish in one turn.
 - **Confirm gate** — Destructive tools never run silently. The chat shows Confirm / Cancel and the input is locked until you choose.
-- **OpenRouter** — Uses the same API key as Savant. Rocksy calls tools to fetch data on demand instead of receiving a full library dump on every message.
+- **AI provider** — Uses the same [AI provider](/app-reference/settings-openrouter) as Savant; the model must support tools. Rocksy calls tools to fetch data on demand instead of receiving a full library dump on every message.
 - **Memories** — Stored in the database. Pinned memories are always included; rolling history is trimmed.
 
 ## How to work with it
 
-1. **Add OpenRouter API key** in Settings. The Assistant will not work without it.
+1. **Choose an AI provider** in Settings, or a local model with Ollama. The Assistant will not work without it.
 2. **Tell it about yourself** — "Remember I prefer jazz and blues" or "I'm Pedro". It uses this in future replies.
 3. **Ask questions** — "What artists do I have in Rock?" or "Suggest something for a road trip."
 4. **Create playlists** — Be specific: "Smart playlist, genre Rock, 50 tracks" or "Genius playlist from my most played, 25 tracks." To hand-pick, just list the song titles and Rocksy builds a Classic playlist.

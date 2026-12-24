@@ -25,7 +25,7 @@ const FEATURES: { icon: string; label: string; description: string }[] = [
   { icon: "📻", label: "Rockbox-native smart playlists", description: "Per-device opt-in: written as live, auto-updating tagnavi tagtree entries instead of frozen .m3u snapshots." },
   { icon: "🔄", label: "Conversion & codecs", description: "MP3, AAC, Musepack, Opus via FFmpeg — with ReplayGain and Rockbox-ready album art." },
   { icon: "🖥️", label: "Headless daemon", description: "Run the library on a NAS or home server with no screen and no Electron. Ships with a container image, a compose file and a systemd unit." },
-  { icon: "💬", label: "Rocksy (optional)", description: "An AI chat that acts on your behalf and answers from the full manual. Needs an OpenRouter key; everything it does has a button elsewhere in the app." },
+  { icon: "💬", label: "Rocksy (optional)", description: "An AI chat that acts on your behalf and answers from the full manual. Needs an AI provider, which can be a free local model; everything it does has a button elsewhere in the app." },
 ];
 
 type UpdateState =
@@ -170,7 +170,7 @@ export function WelcomePanel() {
           <li><strong className="text-foreground">Extra Audiobooks</strong> — browse and subscribe to free, public-domain audiobooks from LibriVox; chapters download the first time you sync a device that includes the book.</li>
           <li><strong className="text-foreground">Devices</strong> — add as many Rockbox or mountable devices as you want, each with its own codec, folder layout, and artwork settings; plugged in here, held in a browser, or both (hybrid).</li>
           <li><strong className="text-foreground">Sync</strong> — full or custom sync (by album, artist, genre, or playlist) with live progress; optionally builds the Rockbox database so the player is ready the moment you unplug.</li>
-          <li><strong className="text-foreground">Settings</strong> (gear icon) — tabs for General (OpenRouter key for Savant and Rocksy — everything else works without one), Library (startup scan, ratings, key/BPM analysis), Podcasts, and Remote (web server and sign-in).</li>
+          <li><strong className="text-foreground">Settings</strong> (gear icon) — tabs for General (AI provider for Savant and Rocksy — everything else works without one), Library (startup scan, ratings, key/BPM analysis), Podcasts, and Remote (web server and sign-in).</li>
         </ul>
       </Card>
 

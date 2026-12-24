@@ -67,7 +67,7 @@ vi.mock("../../main/library/library-scanner", () => {
 
 vi.mock("../../main/utils/prefs", () => ({
   getHarmonicPrefs: () => h.prefs,
-  getOpenRouterConfig: () => null,
+  getAiConfig: () => null,
 }));
 
 vi.mock("../../server/auth/sessions", () => ({
@@ -76,7 +76,7 @@ vi.mock("../../server/auth/sessions", () => ({
     sessionId === undefined || sessionId === "owner" ? null : { error: message },
 }));
 
-vi.mock("../../main/llm/openRouterClient", () => ({ checkRateLimit: () => true }));
+vi.mock("../../main/llm/client", () => ({ checkRateLimit: () => true }));
 vi.mock("../../main/savant/savantEngine", () => ({ generateSavantPlaylist: vi.fn() }));
 vi.mock("../../main/savant/moodChat", () => ({ startMoodChat: vi.fn(), processMoodChatTurn: vi.fn() }));
 vi.mock("../../main/savant/savantPlaylistChat", () => ({

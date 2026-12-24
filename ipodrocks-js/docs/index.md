@@ -85,8 +85,9 @@ behind a Cloudflare Tunnel that opens no inbound port at all.
 
 ## Optional: the AI extras
 
-Two features, both off until you supply an [OpenRouter](https://openrouter.ai/keys)
-key of your own. Leave it blank and nothing else changes.
+Two features, both off until you choose an
+[AI provider](/app-reference/settings-openrouter): OpenRouter, Anthropic, OpenAI,
+Hugging Face, or a local model with Ollama. Leave it unset and nothing else changes.
 
 - **Savant playlists** — Describe a mood and get a playlist back, harmonically
   sequenced and weighted toward your highly-rated tracks. One extra playlist

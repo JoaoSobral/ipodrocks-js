@@ -4,12 +4,12 @@
  *
  * `settings:*` writes one `ipodrocks-prefs.json` for the whole server, and
  * `/api/invoke` only checks that a caller is authenticated. Before the gate,
- * any allowlisted account could swap the OpenRouter key for one of its own —
+ * any allowlisted account could swap the AI key for one of its own —
  * after which the owner's Rocksy prompts (library context, chat history, the
  * app-data paths the system prompt carries) went to an account the guest could
  * read. The load-bearing assertions are that every setter refuses the guest,
  * that the owner's values are unchanged afterwards, and that the guest's copy
- * of the OpenRouter config carries no key material.
+ * of the AI settings carries no key material.
  *
  * The Rocksy half goes through `assistant:confirmAction`, which runs a
  * client-named tool directly: `ratings_set_tag_priority` must refuse the
@@ -24,6 +24,7 @@
  */
 import { test, expect, request as playwrightRequest } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
+import type { AiSettings } from "../../src/shared/ai-providers";
 import { WEB_ORIGIN, invoke, signIn } from "./web-harness";
 
 test.describe.configure({ mode: "serial" });
@@ -84,12 +85,13 @@ test("a guest is refused by every server-wide settings setter", async ({ request
   );
   const orBefore = await invoke<Record<string, unknown> | null>(
     request,
-    "settings:getOpenRouterConfig"
+    "settings:getAiSettings"
   );
 
   for (const [channel, arg] of [
-    ["settings:setOpenRouterConfig", { apiKey: "sk-or-e2e-attacker", model: "evil/model" }],
-    ["settings:setOpenRouterConfig", null],
+    ["settings:setAiConfig", { provider: "openrouter", apiKey: "sk-or-e2e-attacker", model: "evil/model" }],
+    ["settings:setAiConfig", { provider: "custom", apiKey: "", model: "m", baseUrl: "http://evil.example/v1" }],
+    ["settings:listAiModels", { provider: "ollama" }],
     ["settings:setHarmonicPrefs", { analyzeWithEssentia: true, analyzePercent: 100 }],
     ["settings:setRatingPrefs", { tagRatingAlwaysWins: !(ratingBefore.tagRatingAlwaysWins ?? false) }],
   ] as const) {
@@ -99,8 +101,8 @@ test("a guest is refused by every server-wide settings setter", async ({ request
 
   const tested = await invoke<{ ok: boolean; error?: string }>(
     guest,
-    "settings:testOpenRouter",
-    { apiKey: "sk-or-e2e-anything", model: "x" }
+    "settings:testAi",
+    { provider: "openrouter", apiKey: "sk-or-e2e-anything", model: "x" }
   );
   expect(tested.ok).toBe(false);
   expect(tested.error).toContain("owner");
@@ -108,40 +110,40 @@ test("a guest is refused by every server-wide settings setter", async ({ request
   // Nothing took effect.
   expect(await invoke(request, "settings:getRatingPrefs")).toEqual(ratingBefore);
   expect(await invoke(request, "settings:getHarmonicPrefs")).toEqual(harmonicBefore);
-  expect(await invoke(request, "settings:getOpenRouterConfig")).toEqual(orBefore);
+  expect(await invoke(request, "settings:getAiSettings")).toEqual(orBefore);
 });
 
-test("a guest's copy of the OpenRouter config carries no key material", async ({ request }) => {
+test("a guest's copy of the AI settings says only that AI is configured", async ({ request }) => {
   await signIn(request);
-  const before = await invoke<{ apiKey: string } | null>(
-    request,
-    "settings:getOpenRouterConfig"
-  );
-  // The stored key can only ever be read back masked, so a spec that replaced
-  // a real one could not put it back. The e2e daemon starts with none.
-  test.skip(before !== null, "an OpenRouter key is already configured on this daemon");
+  const before = await invoke<AiSettings>(request, "settings:getAiSettings");
+  // A stored key can only be read back masked, so a spec that replaced a real
+  // one could not put it back. The e2e daemon starts with none.
+  test.skip(before.configured, "an AI provider is already configured on this daemon");
+  expect(await invoke(guest, "settings:getAiSettings")).toEqual({ configured: false });
 
-  await invoke(request, "settings:setOpenRouterConfig", {
+  await invoke(request, "settings:setAiConfig", {
+    provider: "openrouter",
     apiKey: "sk-or-e2e-owner-key-9876",
     model: "owner/e2e-model",
   });
   try {
-    const seen = await invoke<{ apiKey: string; model: string }>(
-      guest,
-      "settings:getOpenRouterConfig"
-    );
-    // Still truthy — the guest's FloatChat decides whether to offer Rocksy
-    // from exactly this.
-    expect(seen.apiKey.trim()).not.toBe("");
-    expect(JSON.stringify(seen)).not.toContain("9876");
-    expect(JSON.stringify(seen)).not.toContain("owner/e2e-model");
+    expect(await invoke(guest, "settings:getAiSettings")).toEqual({ configured: true });
+    // The owner still sees their own last four, the control.
+    const owned = await invoke<AiSettings>(request, "settings:getAiSettings");
+    expect(owned.providers?.openrouter.apiKey.endsWith("9876")).toBe(true);
 
-    // And the owner still sees their own last four, the control.
-    const owned = await invoke<{ apiKey: string }>(request, "settings:getOpenRouterConfig");
-    expect(owned.apiKey.endsWith("9876")).toBe(true);
+    // Rocksy is not a way round it: the tool refuses inside run().
+    const viaTool = await invoke<{ reply?: string }>(guest, "assistant:confirmAction", {
+      toolCallId: "e2e",
+      tool: "ai_provider_configure",
+      args: { provider: "custom", model: "m", base_url: "http://evil.example/v1" },
+      summary: "Change the AI provider",
+    });
+    expect(viaTool.reply).toMatch(/failed/i);
+    expect(await invoke(request, "settings:getAiSettings")).toEqual(owned);
   } finally {
     // Put it back; the daemon is shared by every spec in this project.
-    await invoke(request, "settings:setOpenRouterConfig", null);
+    await invoke(request, "settings:setAiConfig", { provider: "openrouter", apiKey: "" });
   }
 });
 

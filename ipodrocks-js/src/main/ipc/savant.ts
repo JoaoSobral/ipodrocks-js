@@ -2,8 +2,8 @@ import { handle as bridgeHandle } from "../host/bridge";
 import { randomUUID } from "crypto";
 import { safe, getLibrary, getPlaylistCore } from "./common";
 import { LibraryScanner } from "../library/library-scanner";
-import { getHarmonicPrefs, getOpenRouterConfig } from "../utils/prefs";
-import { checkRateLimit } from "../llm/openRouterClient";
+import { AI_NOT_CONFIGURED, getHarmonicPrefs, getAiConfig } from "../utils/prefs";
+import { checkRateLimit } from "../llm/client";
 import { generateSavantPlaylist } from "../savant/savantEngine";
 import {
   startMoodChat,
@@ -147,8 +147,8 @@ export function registerSavantHandlers(): void {
   bridgeHandle(
     "savant:generate",
     safe("savant:generate", async (_event, intent: SavantIntent) => {
-      const config = getOpenRouterConfig();
-      if (!config) return { error: "OpenRouter API key not configured. Add it in Settings." };
+      const config = getAiConfig();
+      if (!config) return { error: AI_NOT_CONFIGURED };
       const db = getLibrary().getConnection();
       const core = getPlaylistCore();
       const result = await generateSavantPlaylist(
@@ -285,9 +285,9 @@ export function registerSavantHandlers(): void {
     safe("savant:chat:start", async () => {
       if (!checkRateLimit("savant:chat"))
         return { error: "Rate limit exceeded. Please wait before sending another message." };
-      const config = getOpenRouterConfig();
-      if (!config?.apiKey?.trim())
-        return { error: "OpenRouter API key not configured" };
+      const config = getAiConfig();
+      if (!config)
+        return { error: AI_NOT_CONFIGURED };
       const sessionId = randomUUID();
       const db = getLibrary().getConnection();
       const { state, aiMessage } = await startMoodChat(config, db);
@@ -305,9 +305,9 @@ export function registerSavantHandlers(): void {
     ) => {
       if (!checkRateLimit("savant:chat"))
         return { error: "Rate limit exceeded. Please wait before sending another message." };
-      const config = getOpenRouterConfig();
-      if (!config?.apiKey?.trim())
-        return { error: "OpenRouter API key not configured" };
+      const config = getAiConfig();
+      if (!config)
+        return { error: AI_NOT_CONFIGURED };
       cleanupChatSessions(moodChatSessions);
       const entry = moodChatSessions.get(sessionId);
       if (!entry) return { error: "Chat session not found" };
@@ -335,9 +335,9 @@ export function registerSavantHandlers(): void {
     safe("savant:playlistChat:start", async () => {
       if (!checkRateLimit("savant:playlistChat"))
         return { error: "Rate limit exceeded. Please wait before sending another message." };
-      const config = getOpenRouterConfig();
-      if (!config?.apiKey?.trim())
-        return { error: "OpenRouter API key not configured" };
+      const config = getAiConfig();
+      if (!config)
+        return { error: AI_NOT_CONFIGURED };
       const sessionId = randomUUID();
       const db = getLibrary().getConnection();
       const { state, aiMessage } = await startSavantPlaylistChat(config, db);
@@ -355,9 +355,9 @@ export function registerSavantHandlers(): void {
     ) => {
       if (!checkRateLimit("savant:playlistChat"))
         return { error: "Rate limit exceeded. Please wait before sending another message." };
-      const config = getOpenRouterConfig();
-      if (!config?.apiKey?.trim())
-        return { error: "OpenRouter API key not configured" };
+      const config = getAiConfig();
+      if (!config)
+        return { error: AI_NOT_CONFIGURED };
       cleanupChatSessions(savantPlaylistChatSessions);
       const entry = savantPlaylistChatSessions.get(sessionId);
       if (!entry) return { error: "Chat session not found" };

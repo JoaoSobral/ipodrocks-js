@@ -59,11 +59,11 @@ A track's rating can change in two places — your library and your device — s
 
 ### AI (Savant and Rocksy)
 
-Two LLM-powered surfaces share one OpenRouter client. Savant generates playlists from mood; Rocksy is the floating chat that knows your library.
+Two LLM-powered surfaces share one LLM client. Savant generates playlists from mood; Rocksy is the floating chat that knows your library.
 
 | Module | Responsibility |
 |---|---|
-| **OpenRouterClient** | Calls the OpenRouter API with timeout, rate limiting, and prompt-injection mitigation. |
+| **llm/client** | The one door to a model: rate limiting, and dispatch to the provider chosen in Settings (OpenAI-compatible, Anthropic or Ollama). |
 | **SavantEngine** | LLM orchestration for AI playlist generation. |
 | **MoodChat** | Conversational mood capture for Savant playlists. |
 | **SavantPlaylistChat** | Multi-turn playlist refinement loop. |
@@ -167,7 +167,7 @@ One per primary tab in the sidebar.
 | **PlaylistPanel** | Classic, Smart, Genius, Savant tabs. The Classic track picker lives in `components/playlists/`. |
 | **AutoPodcastsPanel** | Subscribe to shows (search or by URL) and configure per-device auto-sync. |
 | **AutoAudiobooksPanel** | Browse and subscribe to free LibriVox audiobooks ("Extra Audiobooks" tab). |
-| **SettingsPanel** | OpenRouter, harmonic analysis, codecs, podcasts. |
+| **SettingsPanel** | AI provider, harmonic analysis, codecs, podcasts. |
 
 ### Ratings UI
 
