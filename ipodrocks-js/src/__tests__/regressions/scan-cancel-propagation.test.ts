@@ -79,3 +79,29 @@ it.skipIf(!canRunDbTests)("hands on the changes made before the cancel", async (
   expect(fs.existsSync(transcode)).toBe(false);
   expect(propagate.mock.calls[0][0]).toHaveLength(2);
 });
+
+it.skipIf(!canRunDbTests)("encodes for one scan at a time, and cleans up at once", async () => {
+  const { getLibrary } = await import("../../main/ipc/common");
+  const manager = getLibrary().getShadowManager();
+  let active = 0;
+  let peak = 0;
+  let runs = 0;
+  vi.spyOn(manager, "propagateAddedOrUpdated").mockImplementation(async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    // A failed pass must not block the ones behind it.
+    if (runs++ === 0) throw new Error("encoder died");
+  });
+  const cleanup = vi.spyOn(manager, "deleteOrphanedShadowFiles").mockReturnValue(1);
+
+  const passes = [1, 2, 3].map((n) =>
+    getLibrary().propagateScanToShadows([`/m/${n}.flac`], [], [], undefined, [`/s/${n}.mpc`])
+  );
+  expect(cleanup).toHaveBeenCalledTimes(3);
+  const settled = await Promise.allSettled(passes);
+
+  expect(settled.map((r) => r.status)).toEqual(["rejected", "fulfilled", "fulfilled"]);
+  expect(runs).toBe(3);
+  expect(peak).toBe(1);
+});

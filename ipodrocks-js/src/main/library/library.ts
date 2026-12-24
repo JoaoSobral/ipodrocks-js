@@ -31,6 +31,9 @@ interface LibraryStats {
  * Delegates track operations to LibraryCore and hash operations to HashManager.
  */
 export class Library {
+  /** Tail of the queue of shadow passes after scans. Never rejects. */
+  private shadowPropagation: Promise<void> = Promise.resolve();
+
   private database: AppDatabase;
   private core: LibraryCore;
   private hashManager: HashManager;
@@ -298,27 +301,33 @@ export class Library {
      */
     removedShadowPaths: string[] = []
   ): Promise<void> {
-    const folders = this.core.getLibraryFolders();
-    const folderPaths = new Map<number, string>();
-    for (const f of folders) folderPaths.set(f.id, f.path);
+    // Removals first, and never queued: they are quick, nothing else remembers
+    // these paths, and a new transcode may be about to take one of them over.
+    if (removedTrackIds.length > 0) {
+      this.shadowManager.propagateRemovedByIds(removedTrackIds);
+    }
+    if (removedShadowPaths.length > 0) {
+      this.shadowManager.deleteOrphanedShadowFiles(removedShadowPaths);
+    }
 
     const combined = [...addedPaths, ...updatedPaths];
-    if (combined.length > 0) {
-      await this.shadowManager.propagateAddedOrUpdated(
+    if (combined.length === 0) return;
+
+    // One pass encodes at a time. Scans can follow each other faster than their
+    // transcodes finish, and starting and stopping them would otherwise stack
+    // up encoders without limit.
+    const run = this.shadowPropagation.then(() => {
+      const folderPaths = new Map<number, string>();
+      for (const f of this.core.getLibraryFolders()) folderPaths.set(f.id, f.path);
+      return this.shadowManager.propagateAddedOrUpdated(
         combined,
         (p) => this.core.getTrackByPath(p),
         folderPaths,
         signal
       );
-    }
-
-    if (removedTrackIds.length > 0) {
-      this.shadowManager.propagateRemovedByIds(removedTrackIds);
-    }
-
-    if (removedShadowPaths.length > 0) {
-      this.shadowManager.deleteOrphanedShadowFiles(removedShadowPaths);
-    }
+    });
+    this.shadowPropagation = run.catch(() => {});
+    return run;
   }
 
   getShadowTrackMap(shadowLibId: number): Map<number, ShadowTrackRef> {
