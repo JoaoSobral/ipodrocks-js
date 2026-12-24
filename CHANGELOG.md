@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### ✨ Changes
+
+- Library scans no longer freeze the window or other browser users while they read files, and read two files at a time.
+- Ratings sent to a player connected through a browser are written in one go instead of one by one.
+- Images are much smaller, so the web version loads faster.
+
 ### 🐛 Fixes
 
 - Scanning a library folder no longer removes the tracks of another folder whose path starts with the same characters (`Music` and `Music2`).
