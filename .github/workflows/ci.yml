@@ -10,8 +10,14 @@ permissions:
   contents: read
 
 jobs:
+  # Windows too: the release build runs these tests there, and v3.3.1 shipped
+  # without a Windows installer because nothing had run them on it before.
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
 

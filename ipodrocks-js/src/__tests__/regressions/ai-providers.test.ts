@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanupTmp } from "../harness/tmp-fs";
 import { installElectronMock, setupIpcSession } from "../harness/ipc-harness";
 import type { IpcSession } from "../harness/ipc-harness";
 import {
@@ -330,7 +331,9 @@ describe("storage", () => {
   });
   afterEach(() => {
     session.cleanup();
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Not a bare rmSync: the session's database is still open, and Windows
+    // refuses to delete an open file.
+    cleanupTmp(dir);
   });
 
   it("a file from before there were other providers keeps working", async () => {
