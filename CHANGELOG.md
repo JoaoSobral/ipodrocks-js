@@ -1,10 +1,23 @@
 # Changelog
 
-## [Unreleased]
+## [3.3.2] — 2026-12
+
+### ✨ Changes
+
+- Library scans no longer freeze the window or other browser users while they read files, and read two files at a time.
+- Ratings sent to a player connected through a browser are written in one go instead of one by one.
+- Images are much smaller, so the web version loads faster.
 
 ### 🐛 Fixes
 
+- Stopping a scan part-way no longer leaves shadow libraries and playlists out of step with the changes it had already made.
 - Scanning a library folder no longer removes the tracks of another folder whose path starts with the same characters (`Music` and `Music2`).
+
+### 🔒 Security
+
+- Guests can no longer hide the orphan-policy warning on a player plugged into the server.
+- Access requests from GitHub show an email as verified only when GitHub says it is.
+- Rocksy no longer takes web server passwords in chat. Set them in **Settings → Web Server → Who can sign in**.
 
 ## [3.3.1] — 2026-12
 

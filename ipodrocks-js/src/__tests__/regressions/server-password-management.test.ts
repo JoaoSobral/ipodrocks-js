@@ -3,14 +3,14 @@
  *
  * A forgotten local password used to have two ways out: ask Rocksy (which sent
  * the new password through the model) or delete `ipodrocks-server.db` and lose
- * the whole allowlist. Now every route — Settings, Rocksy, the self-service
+ * the whole allowlist. Now every route — Settings, the self-service
  * change, `cli.ts` and the log-printed owner recovery token — goes through
  * `resetLocalPassword()`, and this file pins what that one function promises:
  *
  * - a provider identity (Google, …) has no password and is refused, not
  *   quietly given a second way in;
  * - every *other* session of the account is signed out, the caller's kept;
- * - `server:setPassword` and `web_server_set_password` are owner-only;
+ * - `server:setPassword` is owner-only, and no Rocksy tool takes a password;
  * - `server:claimOwner` exists only for the desktop window, and only once;
  * - the recovery token is single-use, expires, and does not survive a boot
  *   without `IPODROCKS_RESET_OWNER=1`.
@@ -183,29 +183,39 @@ describe("server:setPassword", () => {
   });
 });
 
-describe("web_server_set_password", () => {
+describe("Rocksy never takes a password", () => {
+  // Chats are stored and sent to the AI provider, so a password typed there
+  // has already left the server.
   const ctx = (sessionId?: string) => ({ sessionId }) as unknown as AiToolContext;
 
-  it("refuses a signed-in non-owner", async () => {
-    const { owner, guest } = await seed();
-    putSession("sid-guest", guest.id);
-    const tool = tools.getToolByName("web_server_set_password");
-    expect(tool?.kind).toBe("write-destructive");
-    const result = (await tool!.run(
-      { identity_id: owner.id, password: NEW },
-      ctx("sid-guest")
-    )) as { error?: string };
-    expect(result.error).toMatch(/owner/i);
-    expect(await identities.verifyLocalLogin("owner", NEW)).toBeNull();
+  it("offers no password parameter and no local provider", () => {
+    for (const name of ["web_server_set_password", "web_server_allow_identity"]) {
+      const schema = JSON.stringify(tools.getToolByName(name)!.parameters);
+      expect(schema, name).not.toMatch(/password/i);
+      expect(schema, name).not.toContain('"local"');
+    }
   });
 
-  it("resets for the owner", async () => {
+  it("points the owner at Settings, and changes nothing if handed a password", async () => {
     const { guest } = await seed();
-    const result = (await tools
-      .getToolByName("web_server_set_password")!
-      .run({ identity_id: guest.id, password: NEW }, ctx(undefined))) as { ok?: boolean };
-    expect(result.ok).toBe(true);
-    expect((await identities.verifyLocalLogin("guest", NEW))?.id).toBe(guest.id);
+    const tool = tools.getToolByName("web_server_set_password")!;
+    const told = (await tool.run({}, ctx())) as { message?: string };
+    expect(told.message).toMatch(/Who can sign in/);
+
+    const refused = (await tool.run({ identity_id: guest.id, password: NEW }, ctx())) as {
+      error?: string;
+    };
+    expect(refused.error).toMatch(/never handled in chat/);
+    expect(await identities.verifyLocalLogin("guest", NEW)).toBeNull();
+  });
+
+  it("does not add a local account", async () => {
+    await seed();
+    const res = (await tools
+      .getToolByName("web_server_allow_identity")!
+      .run({ provider: "local", subject: "newcomer", password: NEW }, ctx())) as { error?: string };
+    expect(res.error).toMatch(/never handled in chat/);
+    expect(identities.findIdentity("local", "newcomer")).toBeNull();
   });
 });
 
@@ -222,14 +232,6 @@ describe("adding a local account", () => {
       });
       expect(result.error).toMatch(/already exists/);
     }
-    const tool = (await tools
-      .getToolByName("web_server_allow_identity")!
-      .run(
-        { provider: "local", subject: "owner", password: NEW },
-        { sessionId: undefined } as unknown as AiToolContext
-      )) as { error?: string };
-    expect(tool.error).toMatch(/already exists/);
-
     expect((await identities.verifyLocalLogin("owner", OLD))?.id).toBe(owner.id);
     expect(await identities.verifyLocalLogin("owner", NEW)).toBeNull();
     expect(identities.listIdentities().filter((i) => i.provider === "local")).toHaveLength(2);

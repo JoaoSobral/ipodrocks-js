@@ -168,10 +168,11 @@ needs that provider's credentials configured, like its login button.
 - "Turn on web access."
 - "Why can't my partner sign in to the server?"
 - "Who can sign in to my server?" / "Is anyone connected right now?"
-- "Give my partner an account" *(asks you to confirm first)*
+- "Give my partner access with their Google account" *(asks you to confirm first)*
 - "Who's waiting to get in?" / "Let in the person who just tried" *(approving asks you to confirm first)*
 - "Cut off access for that old account" *(asks you to confirm first)*
 - "Sign every browser out" *(asks you to confirm first — including yours)*
 
 Managing accounts and approvals is owner-only. Asked by anyone else, Rocksy says so and does
-nothing; it also never reads a claim token or a password back into the chat.
+nothing. Rocksy never takes or repeats a password, because the chat is stored and sent to the
+AI provider: add local accounts and set passwords under **Who can sign in**.

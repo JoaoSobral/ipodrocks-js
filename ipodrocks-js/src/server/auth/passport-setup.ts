@@ -105,6 +105,9 @@ const STRATEGIES: Record<OAuthProvider, StrategyFactory> = {
         // types already say so. The cast is the type stub being behind,
         // not a behaviour we are forcing.
         state: true as unknown as string,
+        // Without this the strategy keeps only the primary address and drops
+        // GitHub's `verified` flag, which `primary` does not imply.
+        allRawEmails: true,
       },
       (
         _accessToken: string,
@@ -113,18 +116,17 @@ const STRATEGIES: Record<OAuthProvider, StrategyFactory> = {
           id: string;
           displayName?: string;
           username?: string;
-          emails?: { value: string }[];
+          emails?: { value: string; primary?: boolean; verified?: boolean }[];
         },
         done: (err: unknown, user?: ProviderProfile) => void
       ) => {
+        const email = profile.emails?.find((e) => e.primary === true);
         const p: ProviderProfile = {
           provider: "github",
           subject: String(profile.id),
-          email: profile.emails?.[0]?.value ?? null,
+          email: email?.value ?? null,
           displayName: profile.displayName ?? profile.username ?? null,
-          // GitHub's user:email scope returns the address it considers
-          // primary and verified; it does not restate the flag per entry.
-          emailVerified: Boolean(profile.emails?.[0]?.value),
+          emailVerified: email?.verified === true,
         };
         done(null, p);
       }

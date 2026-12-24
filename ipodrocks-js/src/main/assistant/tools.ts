@@ -68,7 +68,7 @@ import {
 } from "../utils/prefs";
 import { AI_PROVIDERS, AI_PROVIDER_INFO, isAiProvider } from "../../shared/ai-providers";
 import type { HandlerSender } from "../host/bridge";
-import { PROVIDERS, isProvider } from "../../shared/auth-providers";
+import { OAUTH_PROVIDERS, isOAuthProvider } from "../../shared/auth-providers";
 import { listDocsPages, readDocsPage, searchDocs } from "./appDocsSearch";
 
 export interface AiToolContext {
@@ -1118,27 +1118,22 @@ const web_server_list_sessions: AiTool = {
 const web_server_allow_identity: AiTool = {
   name: "web_server_allow_identity",
   description:
-    "Add an account to the web server's allowlist so it can sign in. For provider sign-in (google/github/facebook) the subject is that provider's stable user id, not the email address — if the person has already tried to sign in, approve their entry from web_server_list_access_requests instead, which needs no id. For a local account, the subject is the username and a password of at least 12 characters is required; an existing username is refused — use web_server_set_password to change a password. Use when the user wants to give someone access to their server. Owner only.",
+    "Add an account to the web server's allowlist so it can sign in. For provider sign-in (google/github/facebook) the subject is that provider's stable user id, not the email address — if the person has already tried to sign in, approve their entry from web_server_list_access_requests instead, which needs no id. Local (username + password) accounts are added by the user in Settings → Web Server → Who can sign in → Add account, never here, because chats are stored and sent to the AI provider. Use when the user wants to give someone access to their server. Owner only.",
   parameters: {
     type: "object",
     properties: {
       provider: {
         type: "string",
-        enum: [...PROVIDERS],
+        enum: [...OAUTH_PROVIDERS],
         description: "Which sign-in method this account uses.",
       },
       subject: {
         type: "string",
         description:
-          "The username for a local account, or the provider's stable user id for the others.",
+          "The provider's stable user id, not the email address.",
       },
       display_name: { type: "string", description: "Optional label." },
       email: { type: "string", description: "Optional, for display only." },
-      password: {
-        type: "string",
-        description:
-          "Required for provider=local, at least 12 characters. Never invent one — ask the user.",
-      },
     },
     required: ["provider", "subject"],
   },
@@ -1153,25 +1148,16 @@ const web_server_allow_identity: AiTool = {
     if (denied) return denied;
 
     const provider = String(args.provider ?? "");
-    if (!isProvider(provider)) {
+    if (provider === "local" || args.password !== undefined) {
+      return { error: PASSWORDS_IN_SETTINGS };
+    }
+    if (!isOAuthProvider(provider)) {
       return { error: `Unknown provider "${provider}".` };
     }
     const subject = String(args.subject ?? "").trim();
-    if (!subject) return { error: "A subject (username or provider user id) is required." };
+    if (!subject) return { error: "A subject (the provider user id) is required." };
 
     const identities = await import("../../server/auth/identities");
-    if (provider === "local") {
-      const { validatePassword } = await import("../../server/auth/passwords");
-      const bad = validatePassword(args.password);
-      if (bad) return bad;
-      const outcome = await identities.addNewLocalAccount(subject, String(args.password));
-      if ("error" in outcome) return outcome;
-      return {
-        ok: true,
-        identity: outcome.identity,
-        message: `${subject} can now sign in with that password.`,
-      };
-    }
     // Never `isOwner` — `allowProviderIdentity()` has no way to say it.
     const outcome = identities.allowProviderIdentity({
       provider,
@@ -1229,46 +1215,24 @@ const web_server_revoke_identity: AiTool = {
   },
 };
 
+/** A chat is stored and sent to the AI provider, so no tool takes a password. */
+const PASSWORDS_IN_SETTINGS =
+  "Passwords are never handled in chat, because the chat is stored and sent to the AI provider. " +
+  "Use Settings → Web Server → Who can sign in: Add account for a new local account, or " +
+  "Set password on an existing one.";
+
 const web_server_set_password: AiTool = {
   name: "web_server_set_password",
   description:
-    "Set a new password for a local (username + password) account on the web server — a reset for someone who forgot theirs, including the owner. Call web_server_list_identities first for the id. Accounts that sign in with Google/GitHub/Facebook have no password and are refused. Every other browser signed in to that account is logged out. Use when the user wants to reset or change a web server password. Owner only.",
-  parameters: {
-    type: "object",
-    properties: {
-      identity_id: {
-        type: "number",
-        description: "The id from web_server_list_identities.",
-      },
-      password: {
-        type: "string",
-        description: "The new password, at least 12 characters. Never invent one — ask the user.",
-      },
-    },
-    required: ["identity_id", "password"],
-  },
-  // It decides who can get in, like `web_server_allow_identity`.
-  kind: "write-destructive",
-  summarize: (a) => `Set a new web server password for identity #${String(a.identity_id)}`,
+    "Tell the user where to set or reset the password of a local (username + password) web server account, including the owner's. It changes nothing and takes no password: chats are stored and sent to the AI provider, so the user types it in Settings. Use when the user wants to reset or change a web server password. Owner only.",
+  parameters: { type: "object", properties: {}, required: [] },
+  kind: "read",
+  summarize: () => "Show where to set a web server password",
   async run(args, ctx) {
     const denied = await ownerGate(ctx);
     if (denied) return denied;
-
-    const id = Number(args.identity_id);
-    if (!Number.isInteger(id)) return { error: "identity_id must be a whole number." };
-
-    const { resetLocalPassword } = await import("../../server/auth/password-reset");
-    const result = await resetLocalPassword(id, args.password, {
-      keepSessionId: ctx.sessionId,
-    });
-    if ("error" in result) return result;
-    return {
-      ok: true,
-      signedOut: result.signedOut,
-      message:
-        `Password set for ${result.identity.subject}. ` +
-        `${result.signedOut} other signed-in browser(s) were logged out.`,
-    };
+    if (args.password !== undefined) return { error: PASSWORDS_IN_SETTINGS };
+    return { passwordChanged: false, message: PASSWORDS_IN_SETTINGS };
   },
 };
 
