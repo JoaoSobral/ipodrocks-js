@@ -1,4 +1,4 @@
-# iPodRocks — Electron Edition
+# iPodRocks
 
 **The smart sync manager for Rockbox and any mountable device — now from anywhere.** Built with Electron, React, and TypeScript.
 
