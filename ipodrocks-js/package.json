@@ -47,7 +47,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "express-session": "^1.19.0",
-    "fast-xml-parser": "^5.12.0",
+    "fast-xml-parser": "^5.12.2",
     "music-metadata": "^11.16.0",
     "passport": "^0.7.0",
     "passport-facebook": "^3.0.0",
@@ -60,7 +60,7 @@
     "rehype-sanitize": "^6.0.0",
     "sonner": "^2.0.8",
     "ws": "^8.23.4",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "overrides": {
     "esbuild": ">=0.28.1",
